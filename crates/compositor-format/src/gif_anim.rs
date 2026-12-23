@@ -41,6 +41,10 @@ pub fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedGif, FormatError> {
     }
 
     let canvas_len = (width as usize) * (height as usize) * 4;
+    const BUDGET: usize = 512 * 1024 * 1024;
+    if canvas_len > BUDGET / 3 {
+        return Err(FormatError::Validation("GIF canvas too large".into()));
+    }
     let mut canvas = vec![0u8; canvas_len];
     let mut prev_canvas = canvas.clone();
     let mut frames = Vec::new();
@@ -91,6 +95,9 @@ pub fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedGif, FormatError> {
             (frame.delay as u32) * 10
         };
 
+        if frames.len() + 3 > BUDGET / canvas_len {
+            return Err(FormatError::Validation("GIF frame budget exceeded".into()));
+        }
         frames.push(GifFrame {
             width,
             height,
@@ -129,7 +136,10 @@ pub fn decode_gif_frames(bytes: &[u8]) -> Result<DecodedGif, FormatError> {
     Ok(DecodedGif {
         width,
         height,
-        loop_count: 0,
+        loop_count: match decoder.repeat() {
+            gif::Repeat::Finite(count) => count,
+            gif::Repeat::Infinite => 0,
+        },
         frames,
     })
 }

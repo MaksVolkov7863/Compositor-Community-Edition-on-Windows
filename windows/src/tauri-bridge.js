@@ -69,7 +69,6 @@
         saveFileDialog: (options) => invoke('dialog_save_file', { options: options || null }),
 
         readFile: (filePath) => invoke('fs_read_file', { filePath }),
-        writeFile: (filePath, data) => invoke('fs_write_file', { filePath, data }),
 
         decodeImage: async (filePath) => {
             const res = await invoke('image_decode', { filePath });

@@ -182,6 +182,22 @@ fn window_close(window: WebviewWindow) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+static PICKED: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+fn remember_file(path: PathBuf) -> String {
+    if let Ok(mut files) = PICKED.lock() {
+        files.insert(path.clone());
+    }
+    path.to_string_lossy().to_string()
+}
+
+fn picked(path: &str) -> bool {
+    PICKED
+        .lock()
+        .is_ok_and(|files| files.contains(std::path::Path::new(path)))
+}
+
 #[tauri::command]
 fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
     let mut dlg = rfd::FileDialog::new();
@@ -217,7 +233,7 @@ fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
     match dlg.pick_file() {
         Some(path) => OpenDialogResult {
             canceled: false,
-            file_paths: vec![path.to_string_lossy().to_string()],
+            file_paths: vec![remember_file(path)],
         },
         None => OpenDialogResult {
             canceled: true,
@@ -254,7 +270,7 @@ fn dialog_save_file(options: Option<SaveDialogOptions>) -> SaveDialogResult {
     match dlg.save_file() {
         Some(path) => SaveDialogResult {
             canceled: false,
-            file_path: Some(path.to_string_lossy().to_string()),
+            file_path: Some(remember_file(path)),
         },
         None => SaveDialogResult {
             canceled: true,
@@ -265,6 +281,14 @@ fn dialog_save_file(options: Option<SaveDialogOptions>) -> SaveDialogResult {
 
 #[tauri::command]
 fn fs_read_file(file_path: String) -> FsReadResult {
+    if !picked(&file_path) {
+        return FsReadResult {
+            success: false,
+            data: None,
+            path: None,
+            error: Some("Select this file in the application first".into()),
+        };
+    }
     match std::fs::read(&file_path) {
         Ok(bytes) => FsReadResult {
             success: true,
@@ -279,51 +303,6 @@ fn fs_read_file(file_path: String) -> FsReadResult {
             error: Some(e.to_string()),
         },
     }
-}
-
-#[tauri::command]
-fn fs_write_file(
-    file_path: String,
-    data: String,
-    watcher_state: State<'_, ProjectWatcherState>,
-) -> FsWriteResult {
-    let is_watched = watcher_state
-        .watched_path
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .map(|p| p == std::path::Path::new(&file_path))
-        .unwrap_or(false);
-
-    if is_watched {
-        watcher_state.internal_save.store(true, Ordering::SeqCst);
-    }
-
-    let result = match BASE64.decode(&data) {
-        Ok(bytes) => match std::fs::write(&file_path, bytes) {
-            Ok(()) => FsWriteResult {
-                success: true,
-                path: Some(file_path),
-                error: None,
-            },
-            Err(e) => FsWriteResult {
-                success: false,
-                path: None,
-                error: Some(e.to_string()),
-            },
-        },
-        Err(e) => FsWriteResult {
-            success: false,
-            path: None,
-            error: Some(format!("Invalid base64 payload: {e}")),
-        },
-    };
-
-    if is_watched {
-        watcher_state.internal_save.store(false, Ordering::SeqCst);
-    }
-
-    result
 }
 
 /// Native Rust image decoding (TIFF, PSD, PSB, PNG, JPEG, WebP, BMP) via `compositor-format`.
@@ -859,6 +838,14 @@ pub struct CompLoadResult {
 /// Loads and validates a `.comp` v1–v11 package natively in Rust without JSZip.
 #[tauri::command]
 fn comp_load(file_path: String) -> CompLoadResult {
+    if !picked(&file_path) {
+        return CompLoadResult {
+            success: false,
+            manifest: None,
+            assets: None,
+            error: Some("Select this file in the application first".into()),
+        };
+    }
     match CompPackage::load(&file_path) {
         Ok(doc) => {
             let assets = doc
@@ -890,6 +877,13 @@ fn comp_save(
     assets: HashMap<String, String>,
     watcher_state: State<'_, ProjectWatcherState>,
 ) -> FsWriteResult {
+    if !picked(&file_path) || !file_path.to_ascii_lowercase().ends_with(".comp") {
+        return FsWriteResult {
+            success: false,
+            path: None,
+            error: Some("Select this file in the application first".into()),
+        };
+    }
     let is_watched = watcher_state
         .watched_path
         .lock()
@@ -1426,6 +1420,12 @@ fn rust_resize_bilinear(
     let pixels = BASE64
         .decode(&rgba_base64)
         .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    if u64::from(src_w) * u64::from(src_h) != (pixels.len() / 4) as u64
+        || !pixels.len().is_multiple_of(4)
+        || u64::from(dst_w) * u64::from(dst_h) > 100_000_000
+    {
+        return Err("Invalid resize dimensions".into());
+    }
     let resized = resize_rgba_bilinear(&pixels, src_w, src_h, dst_w, dst_h);
     Ok(tauri::ipc::Response::new(resized))
 }
@@ -1683,6 +1683,13 @@ fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc:
         .len()
         .checked_sub(mask_len)
         .ok_or_else(|| "maskLen exceeds raw payload length".to_string())?;
+    if !pixel_len.is_multiple_of(4) || (mask_len != 0 && mask_len != pixel_len / 4) {
+        return Err("Invalid pixel or mask length".into());
+    }
+    let area = u64::from(width) * u64::from(height);
+    if (width != 0 || height != 0) && area != (pixel_len / 4) as u64 {
+        return Err("RGBA size mismatch".into());
+    }
     let mut pixels = raw[..pixel_len].to_vec();
     let original = if mask_len > 0 {
         Some(pixels.clone())
@@ -2229,7 +2236,6 @@ pub fn run() {
             dialog_open_file,
             dialog_save_file,
             fs_read_file,
-            fs_write_file,
             image_decode,
             image_export_tiff,
             image_export_webp,

@@ -313,6 +313,15 @@ impl CompPackage {
 
             zip.start_file("manifest.json", options)?;
             let json_bytes = serde_json::to_vec_pretty(&doc.manifest)?;
+            if json_bytes.len() > MAX_MANIFEST_BYTES {
+                return Err(FormatError::Validation("Manifest too large".into()));
+            }
+            let mut remaining = 1024 * 1024 * 1024usize;
+            for asset in doc.assets.values() {
+                remaining = remaining
+                    .checked_sub(asset.len())
+                    .ok_or_else(|| FormatError::Validation("Asset budget exceeded".into()))?;
+            }
             zip.write_all(&json_bytes)?;
 
             let mut asset_names: Vec<&String> = doc.assets.keys().collect();
@@ -366,8 +375,9 @@ impl CompPackage {
         manifest.validate()?;
 
         let mut assets = HashMap::new();
+        let mut remaining = 1024 * 1024 * 1024u64;
         for i in 0..archive.len() {
-            let mut entry = archive.by_index(i)?;
+            let entry = archive.by_index(i)?;
             if entry.is_dir() {
                 continue;
             }
@@ -377,8 +387,15 @@ impl CompPackage {
             }
             let key = name.strip_prefix("images/").unwrap_or(&name).to_string();
             validate_asset_filename(&key)?;
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf)?;
+            if entry.size() > remaining || assets.contains_key(&key) {
+                return Err(FormatError::Validation("Invalid asset budget or key".into()));
+            }
+            let mut buf = Vec::new();
+            entry.take(remaining + 1).read_to_end(&mut buf)?;
+            if buf.len() as u64 > remaining {
+                return Err(FormatError::Validation("Asset budget exceeded".into()));
+            }
+            remaining -= buf.len() as u64;
             assets.insert(key, buf);
         }
 

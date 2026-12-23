@@ -258,11 +258,12 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
             let out_path = args["outputPath"]
                 .as_str()
                 .ok_or_else(|| "Missing 'outputPath'".to_string())?;
-            let width = args["width"].as_u64().unwrap_or(0) as u32;
-            let height = args["height"].as_u64().unwrap_or(0) as u32;
-            if width == 0 || height == 0 {
-                return Err("width and height must be positive integers".into());
+            let width = args["width"].as_u64().unwrap_or(0);
+            let height = args["height"].as_u64().unwrap_or(0);
+            if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+                return Err("Canvas dimensions must be in 1..=16384".into());
             }
+            let (width, height) = (width as u32, height as u32);
             let bg: [u8; 4] = args["backgroundColor"]
                 .as_array()
                 .filter(|a| a.len() == 4)
