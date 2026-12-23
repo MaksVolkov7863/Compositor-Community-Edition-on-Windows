@@ -1,9 +1,13 @@
 {
   "build": {
-    "features": ["directml"],
-    "beforeBuildCommand": "powershell.exe -NoProfile -File scripts/stage-directml.ps1"
+    "features": [
+      "directml"
+    ],
+    "beforeBuildCommand": "powershell.exe -NoProfile -Command \"$dir = Get-Item .; while ($dir -and !(Test-Path -LiteralPath (Join-Path $dir.FullName 'src-tauri/tauri.conf.json'))) { $dir = $dir.Parent }; if (!$dir) { throw 'Compositor root not found' }; & (Join-Path $dir.FullName 'scripts/stage-directml.ps1')\""
   },
   "bundle": {
-    "resources": { "gpu-runtime/": "." }
+    "resources": {
+      "gpu-runtime/": "."
+    }
   }
 }
