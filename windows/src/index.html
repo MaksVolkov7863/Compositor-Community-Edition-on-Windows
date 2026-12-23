@@ -1533,6 +1533,16 @@
             }
             engine.pointerUp();
         });
+        window.addEventListener('blur', () => {
+            if (isPanning) {
+                isPanning = false;
+                applyToolCursor();
+            }
+            if (engine.isInteracting) engine.pointerUp();
+        });
+        window.addEventListener('pointercancel', () => {
+            if (engine.isInteracting) engine.pointerCancel();
+        });
 
         viewport.addEventListener('wheel', (e) => {
             e.preventDefault();

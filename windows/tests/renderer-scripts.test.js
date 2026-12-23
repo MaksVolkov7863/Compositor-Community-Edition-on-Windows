@@ -80,13 +80,20 @@ describe('Renderer scripts load without Node integration', () => {
 it('Tauri bridge forwards raw pixels, mask and command metadata', async () => {
     const calls = [];
     const window = { __TAURI__: { event: {listen() {}}, core: {
-        async invoke(name, data, options) {
-            calls.push([name, Array.from(data), JSON.parse(options.headers['x-compositor-op'])]);
-            return data.slice(0, 4);
+        async invoke(name, data) {
+            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+            const metaLen = view.getUint32(0, true);
+            const meta = JSON.parse(new TextDecoder().decode(data.subarray(4, 4 + metaLen)));
+            const payload = Array.from(data.subarray(4 + metaLen));
+            calls.push([name, payload, meta]);
+            return data.subarray(4 + metaLen, 4 + metaLen + 4);
         }
     }}};
-    vm.runInNewContext(fs.readFileSync(path.join(srcDir,'tauri-bridge.js'),'utf8'), {window, Uint8Array});
-    const result = await window.compositorRust.applyInvert(Uint8Array.of(1,2,3,4), Uint8Array.of(127));
-    assert.deepEqual([...result],[1,2,3,4]);
-    assert.deepEqual(calls,[['rust_apply_filter_raw',[1,2,3,4,127],{op:'invert',maskLen:1}]]);
+    vm.runInNewContext(
+        fs.readFileSync(path.join(srcDir, 'tauri-bridge.js'), 'utf8'),
+        { window, Uint8Array, Uint8ClampedArray, DataView, TextEncoder }
+    );
+    const result = await window.compositorRust.applyInvert(Uint8Array.of(1, 2, 3, 4), Uint8Array.of(127));
+    assert.deepEqual([...result], [1, 2, 3, 4]);
+    assert.deepEqual(calls, [['rust_apply_filter_raw', [1, 2, 3, 4, 127], { op: 'invert', maskLen: 1 }]]);
 });

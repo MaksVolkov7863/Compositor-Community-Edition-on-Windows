@@ -848,6 +848,39 @@ class CompositorEngine {
             this.overlayCtx.restore();
         }
 
+        if (this._nativeBrushStroke && this._nativeBrushStroke.points.length > 0) {
+            const s = this._nativeBrushStroke;
+            const ctx = this.overlayCtx;
+            if (ctx && typeof ctx.save === 'function') {
+                ctx.save();
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = Math.max(1, s.radius * 2);
+                ctx.globalAlpha = Math.max(0.15, Math.min(0.85, s.opacity));
+                ctx.strokeStyle = s.isEraser
+                    ? 'rgba(255, 255, 255, 0.5)'
+                    : `rgb(${s.color[0]}, ${s.color[1]}, ${s.color[2]})`;
+                ctx.fillStyle = ctx.strokeStyle;
+                const ox = s.originX;
+                const oy = s.originY;
+                if (s.points.length === 1) {
+                    if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+                        ctx.beginPath();
+                        ctx.arc(s.points[0][0] + ox, s.points[0][1] + oy, s.radius, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                } else if (typeof ctx.beginPath === 'function') {
+                    ctx.beginPath();
+                    ctx.moveTo(s.points[0][0] + ox, s.points[0][1] + oy);
+                    for (let i = 1; i < s.points.length; i++) {
+                        ctx.lineTo(s.points[i][0] + ox, s.points[i][1] + oy);
+                    }
+                    ctx.stroke();
+                }
+                ctx.restore();
+            }
+        }
+
         if (this.interactiveSession) {
             this._renderInteractiveOverlay();
         }
@@ -867,6 +900,59 @@ class CompositorEngine {
         if (typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(loop);
         }
+    }
+
+    _canUseNativeBrush() {
+        const rust = this._rustBackend();
+        return !!(rust && typeof rust.paintBrush === 'function');
+    }
+
+    _beginNativeBrushStroke(layer, docX, docY, isEraser) {
+        const settings = isEraser ? this.toolSettings.eraser : this.toolSettings.brush;
+        const targetMask = !!(layer.hasMask && layer.maskCtx && (this.isMaskAlone || this.maskMoveTarget === layer));
+        const pos = targetMask ? this.maskPosition(layer) : { x: layer.x, y: layer.y };
+        const rgb = this.hexToRgb(this.foregroundColor || '#ffffff');
+        this._nativeBrushStroke = {
+            layer,
+            isEraser,
+            targetMask,
+            originX: pos.x,
+            originY: pos.y,
+            color: [rgb.r | 0, rgb.g | 0, rgb.b | 0],
+            radius: Math.max(0.5, (settings.size || 20) / 2),
+            hardness: Math.max(0, Math.min(1, (settings.hardness ?? 80) / 100)),
+            opacity: Math.max(0, Math.min(1, (settings.opacity ?? 100) / 100)),
+            points: [[docX - pos.x, docY - pos.y]]
+        };
+    }
+
+    _commitNativeBrushStroke(stroke) {
+        if (!stroke || !stroke.layer || !stroke.points.length) return false;
+        const layer = stroke.layer;
+        const label = stroke.isEraser ? 'ERASER stroke' : 'BRUSH stroke';
+        const mask = stroke.targetMask ? null : this._activeMaskForLayer(layer);
+        const brushSpec = {
+            color: stroke.color,
+            radius: stroke.radius,
+            hardness: stroke.hardness,
+            opacity: stroke.opacity,
+            erase: stroke.isEraser,
+            points: stroke.points,
+            spacing: 0.2
+        };
+        return this._applyRustPixelOp(
+            layer,
+            label,
+            (rust, px) => rust.paintBrush(px, layer.width, layer.height, brushSpec, mask),
+            { targetMask: stroke.targetMask }
+        );
+    }
+
+    pointerCancel() {
+        this._nativeBrushStroke = null;
+        this._activeStrokePoints = null;
+        this.isInteracting = false;
+        this.renderOverlay();
     }
 
     // --- Interactive Tool Handlers ---
@@ -901,6 +987,11 @@ class CompositorEngine {
 
             case 'brush':
                 if (activeLayer) {
+                    if (this._canUseNativeBrush()) {
+                        this._beginNativeBrushStroke(activeLayer, docX, docY, false);
+                        this.renderOverlay();
+                        return;
+                    }
                     this.drawBrushStroke(docX, docY, false);
                 }
                 break;
@@ -915,6 +1006,11 @@ class CompositorEngine {
 
             case 'eraser':
                 if (activeLayer) {
+                    if (this._canUseNativeBrush()) {
+                        this._beginNativeBrushStroke(activeLayer, docX, docY, true);
+                        this.renderOverlay();
+                        return;
+                    }
                     this.drawBrushStroke(docX, docY, true);
                 }
                 break;
@@ -1008,6 +1104,15 @@ class CompositorEngine {
                         targetX = this.lastPointer.x + (docX - this.lastPointer.x) * factor;
                         targetY = this.lastPointer.y + (docY - this.lastPointer.y) * factor;
                     }
+                    if (this._nativeBrushStroke && this._nativeBrushStroke.layer === activeLayer) {
+                        this._nativeBrushStroke.points.push([
+                            targetX - this._nativeBrushStroke.originX,
+                            targetY - this._nativeBrushStroke.originY
+                        ]);
+                        this.renderOverlay();
+                        this.lastPointer = { x: targetX, y: targetY };
+                        return;
+                    }
                     this.drawBrushLine(this.lastPointer.x, this.lastPointer.y, targetX, targetY, false);
                     this.render();
                     this.lastPointer = { x: targetX, y: targetY };
@@ -1017,6 +1122,15 @@ class CompositorEngine {
 
             case 'eraser':
                 if (activeLayer) {
+                    if (this._nativeBrushStroke && this._nativeBrushStroke.layer === activeLayer) {
+                        this._nativeBrushStroke.points.push([
+                            docX - this._nativeBrushStroke.originX,
+                            docY - this._nativeBrushStroke.originY
+                        ]);
+                        this.renderOverlay();
+                        this.lastPointer = { x: docX, y: docY };
+                        return;
+                    }
                     this.drawBrushLine(this.lastPointer.x, this.lastPointer.y, docX, docY, true);
                     this.render();
                 }
@@ -1080,6 +1194,15 @@ class CompositorEngine {
         switch (this.currentTool) {
             case 'brush':
             case 'eraser':
+                if (this._nativeBrushStroke) {
+                    const stroke = this._nativeBrushStroke;
+                    this._nativeBrushStroke = null;
+                    this.renderOverlay();
+                    this._commitNativeBrushStroke(stroke);
+                    return;
+                }
+                this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
+                break;
             case 'heal':
                 this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
                 break;
@@ -3444,8 +3567,28 @@ class CompositorEngine {
     // --- Compositor 2.x Filters & Fill Opacity (Rust-accelerated in Tauri v2, JS fallback in Electron/Node) ---
 
     _activeMaskForLayer(layer) {
-        return (this.hasSelection && this.selectionMask && this.selectionMask.length === layer.width * layer.height)
-            ? this.selectionMask : null;
+        if (!this.selection || !layer) return null;
+        const docMask = typeof this.selectionMask === 'function' ? this.selectionMask() : null;
+        if (!docMask || docMask.length !== this.width * this.height) return null;
+        const lx0 = Math.round(layer.x || 0);
+        const ly0 = Math.round(layer.y || 0);
+        if (lx0 === 0 && ly0 === 0 && layer.width === this.width && layer.height === this.height) {
+            return docMask;
+        }
+        const out = new Uint8Array(layer.width * layer.height);
+        for (let y = 0; y < layer.height; y++) {
+            const dy = ly0 + y;
+            if (dy < 0 || dy >= this.height) continue;
+            const srcRow = dy * this.width;
+            const dstRow = y * layer.width;
+            for (let x = 0; x < layer.width; x++) {
+                const dx = lx0 + x;
+                if (dx >= 0 && dx < this.width) {
+                    out[dstRow + x] = docMask[srcRow + dx];
+                }
+            }
+        }
+        return out;
     }
 
     applyPixelate(cellSize = 8) {
