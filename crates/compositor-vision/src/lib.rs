@@ -244,14 +244,38 @@ impl SegmentationBackend for OnnxBackend {
             tensor[2 * plane + i] = (resized[p + 2] as f32 / 255.0 - MEAN[2]) / STD[2];
         }
 
-        let env = ort::init().build().map_err(|_| VisionError::InvalidInput)?;
-        let builder =
-            ort::session::Session::builder(&env).map_err(|_| VisionError::InvalidInput)?;
+        // ONNX Runtime allows a single environment per process. Missing runtime
+        // files must return a recoverable error before any lazy API lookup.
+        static ENV: std::sync::OnceLock<Option<ort::environment::Environment>> =
+            std::sync::OnceLock::new();
+        let env = ENV
+            .get_or_init(|| {
+                #[cfg(windows)]
+                let init = ort::init_from(
+                    std::env::current_exe()
+                        .ok()?
+                        .with_file_name("onnxruntime.dll"),
+                )
+                .ok()?;
+                #[cfg(not(windows))]
+                let init = ort::init();
+                init.build().ok()
+            })
+            .as_ref()
+            .ok_or(VisionError::InvalidInput)?;
+        let builder = ort::session::Session::builder(env).map_err(|_| VisionError::InvalidInput)?;
         #[cfg(all(windows, feature = "directml"))]
         let builder = builder
+            .with_parallel_execution(false)
+            .map_err(|_| VisionError::InvalidInput)?
             .with_memory_pattern(false)
             .map_err(|_| VisionError::InvalidInput)?
-            .with_execution_providers([ort::ep::DirectML::default().build()])
+            .with_execution_providers([ort::ep::DirectML::default()
+                .with_performance_preference(
+                    ort::ep::directml::PerformancePreference::HighPerformance,
+                )
+                .build()
+                .error_on_failure()])
             .map_err(|_| VisionError::InvalidInput)?;
         let mut builder = builder;
         let mut session = builder
@@ -264,13 +288,19 @@ impl SegmentationBackend for OnnxBackend {
             .run(ort::inputs![input_val])
             .map_err(|_| VisionError::NoSubject)?;
 
+        if outputs.len() == 0 {
+            return Err(VisionError::NoSubject);
+        }
         let (_, raw_out) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|_| VisionError::NoSubject)?;
 
         // Convert predicted matte to RGBA scratch buffer and resize back to (width, height)
         let mut matte_rgba = vec![0u8; plane * 4];
-        for i in 0..plane.min(raw_out.len()) {
+        if raw_out.len() != plane || raw_out.iter().any(|v| !v.is_finite()) {
+            return Err(VisionError::InvalidInput);
+        }
+        for i in 0..plane {
             let v = (raw_out[i].clamp(0.0, 1.0) * 255.0).round() as u8;
             let j = i * 4;
             matte_rgba[j] = v;
@@ -321,18 +351,55 @@ pub fn select_subject_auto(
     settings: &VisionSettings,
     preferred_model_id: Option<&str>,
 ) -> Result<Vec<u8>, VisionError> {
-    if let Some((spec, path)) = resolve_installed_model(preferred_model_id, None) {
-        #[cfg(feature = "onnx")]
-        {
-            if let Ok(raw) = OnnxBackend::new(&path, spec.input_size)
-                .detect_raw_mask(rgba, width, height, settings)
-            {
-                return Ok(refine_matte(&raw, width, height, settings));
-            }
-        }
-        let _ = (spec, path);
+    select_subject_report(rgba, width, height, settings, preferred_model_id).map(|(mask, _)| mask)
+}
+
+/// The provider describes session registration, not per-operator placement.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VisionProvider {
+    Saliency = 0,
+    Onnx = 1,
+    DirectMl = 2,
+    SaliencyFallback = 3,
+}
+
+pub fn select_subject_report(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    settings: &VisionSettings,
+    preferred_model_id: Option<&str>,
+) -> Result<(Vec<u8>, VisionProvider), VisionError> {
+    let area = u64::from(width) * u64::from(height);
+    if !(1..=100_000_000).contains(&area) || rgba.len() as u64 != area * 4 {
+        return Err(VisionError::InvalidInput);
     }
-    select_subject(rgba, width, height, settings)
+    let installed = resolve_installed_model(preferred_model_id, None);
+    #[cfg(feature = "onnx")]
+    if let Some((spec, path)) = &installed {
+        if let Ok(raw) =
+            OnnxBackend::new(path, spec.input_size).detect_raw_mask(rgba, width, height, settings)
+        {
+            let provider = if cfg!(all(windows, feature = "directml")) {
+                VisionProvider::DirectMl
+            } else {
+                VisionProvider::Onnx
+            };
+            return Ok((refine_matte(&raw, width, height, settings), provider));
+        }
+    }
+    let fallback = installed.is_some()
+        || !matches!(
+            preferred_model_id,
+            None | Some("saliency" | "builtin" | "auto")
+        );
+    let provider = if fallback {
+        VisionProvider::SaliencyFallback
+    } else {
+        VisionProvider::Saliency
+    };
+    Ok((select_subject(rgba, width, height, settings)?, provider))
 }
 
 /// Removes the background in-place using the preferred (or best installed) ONNX model,

@@ -2681,7 +2681,8 @@
             const models = res.models || [];
             const activeId = res.activeModelId || 'auto';
             const onnxReady = models.some(m => m.onnxRuntimeCompiled);
-            banner.textContent = `Active engine: ${activeId} | ONNX Runtime: ${onnxReady ? 'Compiled (Ready)' : 'Optional (--features onnx)'}`;
+            const backend = res.directmlCompiled ? 'DirectML enabled' : onnxReady ? 'ONNX enabled' : 'CPU saliency only';
+            banner.textContent = `Selected model: ${activeId} | Build: ${backend} | Last run: ${engine.lastVisionProvider || 'none'}`;
             list.innerHTML = '';
             for (const m of models) {
                 const row = document.createElement('div');
@@ -3347,7 +3348,8 @@
             try {
                 if (mode === 'select') await engine.selectSubject();
                 else await engine.removeBackground();
-                engine.notifyStatus(mode === 'select' ? 'Subject selected.' : 'Background removed with a layer mask.');
+                const operation = mode === 'select' ? 'Subject selected' : 'Background removed with a layer mask';
+                engine.notifyStatus(operation + ' · ' + (engine.lastVisionProvider || 'JS saliency'));
                 return true;
             } catch (err) {
                 engine.notifyStatus(err.message);

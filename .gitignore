@@ -25,3 +25,7 @@ xcuserdata/
 # Claude Code settings personal to this machine
 .claude/settings.local.json
 BUILD_PLAN.md
+
+# Pinned Windows runtime files staged by the Tauri packaging hook
+/src-tauri/gpu-runtime/*.dll
+/src-tauri/gpu-runtime/Microsoft.*

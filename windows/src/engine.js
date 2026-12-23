@@ -4997,7 +4997,12 @@ class CompositorEngine {
         const rust = this._rustBackend();
         let refinedMask;
         if (rust && rust.selectSubject) {
+            const revision = this.history[this.historyIndex];
             refinedMask = await rust.selectSubject(imgData.data, layer.width, layer.height, settings);
+            if (layer !== this.getActiveLayer() || revision !== this.history[this.historyIndex]) {
+                throw new Error('Selection cancelled because the document changed.');
+            }
+            this.lastVisionProvider = refinedMask.provider || 'Native';
         } else {
             const { VisionSegmentation } = requireNodeModule('./vision-segmentation', 'Select Subject');
             const rawMask = VisionSegmentation.detectSubject(imgData, layer.width, layer.height, settings);
@@ -5054,7 +5059,12 @@ class CompositorEngine {
         const rust = this._rustBackend();
         let refinedMask;
         if (rust && rust.selectSubject) {
+            const revision = this.history[this.historyIndex];
             refinedMask = await rust.selectSubject(imgData.data, layer.width, layer.height, settings);
+            if (layer !== this.getActiveLayer() || revision !== this.history[this.historyIndex]) {
+                throw new Error('Selection cancelled because the document changed.');
+            }
+            this.lastVisionProvider = refinedMask.provider || 'Native';
         } else {
             const rawMask = VisionSegmentation.detectSubject(imgData, layer.width, layer.height, settings);
             refinedMask = VisionSegmentation.refineMatte(rawMask, imgData, layer.width, layer.height, settings);

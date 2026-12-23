@@ -1430,6 +1430,58 @@ fn rust_resize_bilinear(
     Ok(tauri::ipc::Response::new(resized))
 }
 
+#[derive(Deserialize)]
+struct SubjectRequest {
+    width: u32,
+    height: u32,
+    settings: Option<VisionSettings>,
+}
+
+// Raw RGBA in, one provider byte followed by width * height mask bytes out.
+#[tauri::command]
+async fn rust_subject_raw(
+    request: tauri::ipc::Request<'_>,
+    vision_state: State<'_, VisionModelState>,
+) -> Result<tauri::ipc::Response, String> {
+    let spec: SubjectRequest = serde_json::from_str(
+        request
+            .headers()
+            .get("x-compositor-op")
+            .and_then(|v| v.to_str().ok())
+            .ok_or("Missing subject settings")?,
+    )
+    .map_err(|e| e.to_string())?;
+    let tauri::ipc::InvokeBody::Raw(raw) = request.body() else {
+        return Err("Expected raw RGBA".into());
+    };
+    let area = u64::from(spec.width) * u64::from(spec.height);
+    if !(1..=100_000_000).contains(&area) || raw.len() as u64 != area * 4 {
+        return Err("Invalid subject image dimensions".into());
+    }
+    let pixels = raw.clone();
+    let active = vision_state
+        .active_model_id
+        .lock()
+        .map_err(|_| "Model state unavailable")?
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mask, provider) = compositor_vision::select_subject_report(
+            &pixels,
+            spec.width,
+            spec.height,
+            &spec.settings.unwrap_or_default(),
+            active.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut output = Vec::with_capacity(mask.len() + 1);
+        output.push(provider as u8);
+        output.extend_from_slice(&mask);
+        Ok(tauri::ipc::Response::new(output))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn rust_select_subject(
     rgba_base64: String,
@@ -1487,6 +1539,7 @@ fn rust_remove_background(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisionModelsResponse {
+    pub directml_compiled: bool,
     pub active_model_id: Option<String>,
     pub models: Vec<VisionModelStatus>,
 }
@@ -1499,6 +1552,7 @@ fn vision_list_models(vision_state: State<'_, VisionModelState>) -> VisionModels
         .ok()
         .and_then(|g| g.clone());
     VisionModelsResponse {
+        directml_compiled: cfg!(all(windows, feature = "directml")),
         active_model_id,
         models: list_vision_models(None),
     }
@@ -2279,6 +2333,7 @@ pub fn run() {
             rust_apply_content_aware_fill,
             rust_calculate_trim_rect,
             rust_resize_bilinear,
+            rust_subject_raw,
             rust_select_subject,
             rust_remove_background,
             vision_list_models,

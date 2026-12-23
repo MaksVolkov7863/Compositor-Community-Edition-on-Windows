@@ -370,10 +370,17 @@
         },
 
         selectSubject: async (rgba, width, height, settings = null) => {
-            const buf = await invoke('rust_select_subject', {
-                rgbaBase64: uint8ToBase64(rgba), width, height, settings
+            const buf = await invoke('rust_subject_raw', toUint8(rgba), {
+                headers: { 'x-compositor-op': JSON.stringify({ width, height, settings }) }
             });
-            return new Uint8Array(buf);
+            const bytes = new Uint8Array(buf);
+            const providers = ['CPU saliency', 'ONNX', 'DirectML session', 'CPU saliency (neural fallback)'];
+            if (bytes.length !== width * height + 1 || !providers[bytes[0]]) {
+                throw new Error('Invalid native subject response');
+            }
+            const mask = bytes.subarray(1);
+            mask.provider = providers[bytes[0]];
+            return mask;
         },
 
         removeBackground: async (rgba, width, height, settings = null) => {

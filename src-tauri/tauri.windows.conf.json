@@ -1,0 +1,9 @@
+{
+  "build": {
+    "features": ["directml"],
+    "beforeBuildCommand": "powershell.exe -NoProfile -File scripts/stage-directml.ps1"
+  },
+  "bundle": {
+    "resources": { "gpu-runtime/": "." }
+  }
+}
