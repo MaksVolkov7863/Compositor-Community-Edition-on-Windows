@@ -11,6 +11,7 @@ pub mod filters_v2;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod lens;
+pub mod paint;
 pub mod raster;
 pub mod selection;
 pub mod tile;

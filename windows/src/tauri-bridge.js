@@ -44,20 +44,14 @@
     // and receives raw RGBA8 ArrayBuffer back from `rust_apply_filter_raw`.
     async function invokeRawFilter(rgba, spec, selectionMask = null) {
         const px = toUint8(rgba);
-        let body = px;
-        let maskLen = 0;
-        if (selectionMask && selectionMask.length > 0) {
-            const maskView = toUint8(selectionMask);
-            maskLen = maskView.length;
-            body = new Uint8Array(px.length + maskLen);
-            body.set(px, 0);
-            body.set(maskView, px.length);
-        }
-        const headerSpec = Object.assign({}, spec, { maskLen });
-        const buf = await invoke('rust_apply_filter_raw', body, {
-            headers: { 'x-compositor-op': JSON.stringify(headerSpec) }
-        });
-        return new Uint8ClampedArray(buf);
+        const mask = selectionMask?.length ? toUint8(selectionMask) : null;
+        const header = new TextEncoder().encode(JSON.stringify({ ...spec, maskLen: mask?.length || 0 }));
+        const packet = new Uint8Array(4 + header.length + px.length + (mask?.length || 0));
+        new DataView(packet.buffer).setUint32(0, header.length, true);
+        packet.set(header, 4);
+        packet.set(px, 4 + header.length);
+        if (mask) packet.set(mask, 4 + header.length + px.length);
+        return new Uint8ClampedArray(await invoke('rust_apply_filter_raw', packet));
     }
 
     root.electronAPI = {
@@ -135,21 +129,14 @@
             return res;
         },
 
-        applyCloneStamp: async (rgba, width, height, srcX, srcY, dstX, dstY, radius, hardness = 0.5, opacity = 1.0) => {
-            const buf = await invoke('rust_apply_clone_stamp', {
-                rgbaBase64: uint8ToBase64(rgba),
-                width,
-                height,
-                srcX,
-                srcY,
-                dstX,
-                dstY,
-                radius,
-                hardness,
-                opacity
-            });
-            return new Uint8ClampedArray(buf);
-        },
+        applyCloneStamp: (rgba, width, height, srcX, srcY, dstX, dstY, radius, hardness = 0.5, opacity = 1) =>
+            invokeRawFilter(rgba, { op: 'clone_stamp', width, height, srcX, srcY, dstX, dstY, radius, hardness, opacity }),
+        paintBrush: (rgba, width, height, brush, mask) =>
+            invokeRawFilter(rgba, { op: 'brush', width, height, brush }, mask),
+        paintGradient: (rgba, width, height, gradient, mask) =>
+            invokeRawFilter(rgba, { op: 'gradient', width, height, gradient }, mask),
+        selectionOp: async (bytes, width, height, op, radius) =>
+            new Uint8Array((await invokeRawFilter(bytes, { op: 'selection_' + op, width, height, radius })).buffer),
 
         applyGaussianBlur: (rgba, width, height, radius, preserveTransparency = true, mask = null) =>
             invokeRawFilter(rgba, { op: 'gaussian_blur', width, height, radius, preserveTransparency }, mask),
@@ -181,14 +168,8 @@
         applyExposure: (rgba, exposure, offset, gamma, mask = null) =>
             invokeRawFilter(rgba, { op: 'exposure', exposure, offset, gamma }, mask),
 
-        applyGradientMap: async (rgba, gradientTable) => {
-            const gradientLut = gradientTable.map(c => [c.r | 0, c.g | 0, c.b | 0]);
-            const buf = await invoke('rust_apply_gradient_map', {
-                rgbaBase64: uint8ToBase64(rgba),
-                gradientLut
-            });
-            return new Uint8ClampedArray(buf);
-        },
+        applyGradientMap: (rgba, gradientTable) =>
+            invokeRawFilter(rgba, { op: 'gradient_map', lut: gradientTable.map(c => [c.r | 0, c.g | 0, c.b | 0]) }),
 
         applyDither: (rgba, width, height, method = 'bayer4', palette = 'mono', spread = 64, chunky = 1, mask = null) =>
             invokeRawFilter(rgba, { op: 'dither', width, height, method, palette, spread, chunky }, mask),
@@ -297,77 +278,32 @@
 
         exportMovie: (options) => invoke('movie_export_processed', { options }),
 
-        applyColorOverlay: async (rgba, effect) => {
-            const buf = await invoke('rust_apply_color_overlay', { rgbaBase64: uint8ToBase64(rgba), effect });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applyOuterGlow: async (rgba, width, height, effect) => {
-            const buf = await invoke('rust_apply_outer_glow', { rgbaBase64: uint8ToBase64(rgba), width, height, effect });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applyInnerGlow: async (rgba, width, height, effect) => {
-            const buf = await invoke('rust_apply_inner_glow', { rgbaBase64: uint8ToBase64(rgba), width, height, effect });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applyStroke: async (rgba, width, height, effect) => {
-            const buf = await invoke('rust_apply_stroke', { rgbaBase64: uint8ToBase64(rgba), width, height, effect });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applyDropShadow: async (rgba, width, height, effect) => {
-            const buf = await invoke('rust_apply_drop_shadow', { rgbaBase64: uint8ToBase64(rgba), width, height, effect });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applyInnerShadow: async (rgba, width, height, effect) => {
-            const buf = await invoke('rust_apply_inner_shadow', { rgbaBase64: uint8ToBase64(rgba), width, height, effect });
-            return new Uint8ClampedArray(buf);
-        },
-
-        magicWand: async (rgba, width, height, startX, startY, tolerance = 32, contiguous = true) => {
-            const buf = await invoke('rust_magic_wand', {
-                rgbaBase64: uint8ToBase64(rgba), width, height, startX, startY, tolerance, contiguous
-            });
-            return new Uint8Array(buf);
-        },
-
-        applyBlurBrush: async (rgba, width, height, cx, cy, radius = 20, strength = 0.8) => {
-            const buf = await invoke('rust_apply_blur_brush', {
-                rgbaBase64: uint8ToBase64(rgba), width, height, cx, cy, radius, strength
-            });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applySpotHealing: async (rgba, width, height, cx, cy, radius = 12) => {
-            const buf = await invoke('rust_apply_spot_healing', {
-                rgbaBase64: uint8ToBase64(rgba), width, height, cx, cy, radius
-            });
-            return new Uint8ClampedArray(buf);
-        },
-
-        applyContentAwareFill: async (rgba, mask, width, height, iterations = 24) => {
-            const buf = await invoke('rust_apply_content_aware_fill', {
-                rgbaBase64: uint8ToBase64(rgba),
-                maskBase64: uint8ToBase64(mask),
-                width,
-                height,
-                iterations
-            });
-            return new Uint8ClampedArray(buf);
-        },
+        applyColorOverlay: (rgba, effect) =>
+            invokeRawFilter(rgba, { op: 'color_overlay', effect }),
+        applyOuterGlow: (rgba, width, height, effect) =>
+            invokeRawFilter(rgba, { op: 'outer_glow', width, height, effect }),
+        applyInnerGlow: (rgba, width, height, effect) =>
+            invokeRawFilter(rgba, { op: 'inner_glow', width, height, effect }),
+        applyStroke: (rgba, width, height, effect) =>
+            invokeRawFilter(rgba, { op: 'stroke', width, height, effect }),
+        applyDropShadow: (rgba, width, height, effect) =>
+            invokeRawFilter(rgba, { op: 'drop_shadow', width, height, effect }),
+        applyInnerShadow: (rgba, width, height, effect) =>
+            invokeRawFilter(rgba, { op: 'inner_shadow', width, height, effect }),
+        magicWand: async (rgba, width, height, startX, startY, tolerance = 32, contiguous = true) =>
+            new Uint8Array((await invokeRawFilter(rgba, { op: 'wand', width, height, startX, startY, tolerance, contiguous })).buffer),
+        applyBlurBrush: (rgba, width, height, cx, cy, radius = 20, strength = 0.8) =>
+            invokeRawFilter(rgba, { op: 'blur_brush', width, height, cx, cy, radius, strength }),
+        applySpotHealing: (rgba, width, height, cx, cy, radius = 12) =>
+            invokeRawFilter(rgba, { op: 'healing', width, height, cx, cy, radius }),
+        applyContentAwareFill: (rgba, mask, width, height, iterations = 24) =>
+            invokeRawFilter(rgba, { op: 'content_fill', width, height, iterations }, mask),
 
         calculateTrimRect: (rgba, width, height, tolerance = 0) =>
             invoke('rust_calculate_trim_rect', { rgbaBase64: uint8ToBase64(rgba), width, height, tolerance }),
 
-        resizeBilinear: async (rgba, srcW, srcH, dstW, dstH) => {
-            const buf = await invoke('rust_resize_bilinear', {
-                rgbaBase64: uint8ToBase64(rgba), srcW, srcH, dstW, dstH
-            });
-            return new Uint8ClampedArray(buf);
-        },
+        resizeBilinear: (rgba, width, height, dstW, dstH) =>
+            invokeRawFilter(rgba, { op: 'resize', width, height, dstW, dstH }),
 
         selectSubject: async (rgba, width, height, settings = null) => {
             const buf = await invoke('rust_subject_raw', toUint8(rgba), {
@@ -395,18 +331,11 @@
         deleteVisionModel: (modelId) => invoke('vision_delete_model', { modelId }),
         setActiveVisionModel: (modelId) => invoke('vision_set_active_model', { modelId: modelId || null }),
 
-        warpPerspective: async (rgba, srcWidth, srcHeight, corners, outWidth, outHeight) => {
-            const buf = await invoke('rust_warp_perspective', {
-                rgbaBase64: uint8ToBase64(rgba), srcWidth, srcHeight, corners, outWidth, outHeight
-            });
-            return new Uint8ClampedArray(buf);
-        },
-
-        blendPixels: async (dest, src, opacity, mode = 'Normal') => {
-            const buf = await invoke('rust_blend_pixels', {
-                destBase64: uint8ToBase64(dest), srcBase64: uint8ToBase64(src), opacity, mode
-            });
-            return new Uint8ClampedArray(buf);
+        warpPerspective: (rgba, width, height, corners, dstW, dstH) =>
+            invokeRawFilter(rgba, { op: 'perspective', width, height, corners, dstW, dstH }),
+        blendPixels: (dest, src, opacity, mode = 'Normal') => {
+            if (dest.length !== src.length) throw new Error('Unequal blend inputs');
+            return invokeRawFilter(dest, { op: 'blend', opacity, mode }, src);
         }
     };
 })(typeof window !== 'undefined' ? window : null);

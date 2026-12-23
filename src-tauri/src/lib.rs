@@ -1704,29 +1704,40 @@ fn rust_apply_clone_stamp(
     Ok(tauri::ipc::Response::new(pixels))
 }
 
-/// Zero-base64 binary IPC command: accepts raw RGBA8 bytes in `RequestBody::Raw`
-/// (with optional trailing selection mask when `mask_len > 0`) and filter params in
-/// the `x-compositor-op` JSON header, returning raw RGBA8 bytes in `tauri::ipc::Response`.
+// A length-prefixed descriptor avoids WebView header limits for long strokes.
+// The separate header remains readable for older frontends.
 #[tauri::command]
-fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
-    let raw = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err(
-                "rust_apply_filter_raw requires raw binary ArrayBuffer/Uint8Array body".into(),
-            )
-        }
+async fn rust_apply_filter_raw(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("Missing binary data".into());
     };
+    let (meta, data) = if let Some(header) = request.headers().get("x-compositor-op") {
+        (header.as_bytes(), body.as_slice())
+    } else {
+        let n = u32::from_le_bytes(
+            body.get(..4)
+                .ok_or("Missing operation")?
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        if n > 16 * 1024 * 1024 || n > body.len() - 4 {
+            return Err("Invalid operation header".into());
+        }
+        body[4..].split_at(n)
+    };
+    let spec: serde_json::Value = serde_json::from_slice(meta).map_err(|e| e.to_string())?;
+    let raw = data.to_vec();
+    tauri::async_runtime::spawn_blocking(move || run_pixel_operation(spec, raw))
+        .await
+        .map_err(|e| e.to_string())?
+}
 
-    let op_header = request
-        .headers()
-        .get("x-compositor-op")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| "Missing x-compositor-op JSON header".to_string())?;
-
-    let spec: serde_json::Value = serde_json::from_str(op_header)
-        .map_err(|e| format!("Invalid x-compositor-op JSON: {e}"))?;
-
+fn run_pixel_operation(
+    spec: serde_json::Value,
+    mut raw: Vec<u8>,
+) -> Result<tauri::ipc::Response, String> {
     let op = spec["op"]
         .as_str()
         .ok_or_else(|| "Missing 'op' field in x-compositor-op".to_string())?;
@@ -1734,6 +1745,41 @@ fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc:
     let height = spec["height"].as_u64().unwrap_or(0) as u32;
     let mask_len = spec["maskLen"].as_u64().unwrap_or(0) as usize;
 
+    let area = u64::from(width) * u64::from(height);
+    if area > 100_000_000 {
+        return Err("Image too large".into());
+    }
+    if let Some(operation) = op.strip_prefix("selection_") {
+        if area == 0 || raw.len() as u64 != area {
+            return Err("Selection dimensions mismatch".into());
+        }
+        let radius = spec["radius"]
+            .as_f64()
+            .unwrap_or(1.0)
+            .clamp(-2048.0, 2048.0);
+        let mask = match operation {
+            "invert" => compositor_render::invert_mask(&raw),
+            "grow" => compositor_render::grow_mask(&raw, width, height, radius),
+            "feather" => compositor_render::feather_mask(&raw, width, height, radius.max(1.0)),
+            _ => return Err("Unknown selection operation".into()),
+        };
+        return Ok(tauri::ipc::Response::new(mask));
+    }
+    if op == "blend" {
+        if !raw.len().is_multiple_of(8) {
+            return Err("Unequal blend inputs".into());
+        }
+        let half = raw.len() / 2;
+        let (dest, src) = raw.split_at_mut(half);
+        blend_pixels(
+            dest,
+            src,
+            spec["opacity"].as_f64().unwrap_or(1.0) as f32,
+            BlendMode::from_name(spec["mode"].as_str().unwrap_or("Normal")),
+        );
+        raw.truncate(half);
+        return Ok(tauri::ipc::Response::new(raw));
+    }
     let pixel_len = raw
         .len()
         .checked_sub(mask_len)
@@ -1741,18 +1787,136 @@ fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc:
     if !pixel_len.is_multiple_of(4) || (mask_len != 0 && mask_len != pixel_len / 4) {
         return Err("Invalid pixel or mask length".into());
     }
-    let area = u64::from(width) * u64::from(height);
     if (width != 0 || height != 0) && area != (pixel_len / 4) as u64 {
         return Err("RGBA size mismatch".into());
     }
-    let mut pixels = raw[..pixel_len].to_vec();
-    let original = if mask_len > 0 {
+    let mask = raw.split_off(pixel_len);
+    let mut pixels = raw;
+    let original = if mask_len != 0 && op != "content_fill" {
         Some(pixels.clone())
     } else {
         None
     };
-
+    let number = |key: &str| spec[key].as_f64().unwrap_or(0.0) as f32;
+    let radius = number("radius").clamp(0.5, 4096.0);
+    let parse_error = |e: serde_json::Error| e.to_string();
     match op {
+        "brush" => {
+            let brush: compositor_render::paint::Brush =
+                serde_json::from_value(spec["brush"].clone()).map_err(parse_error)?;
+            brush.paint(&mut pixels, width, height)?;
+        }
+        "gradient" => {
+            let gradient: compositor_render::paint::Gradient =
+                serde_json::from_value(spec["gradient"].clone()).map_err(parse_error)?;
+            gradient.paint(&mut pixels, width);
+        }
+        "gradient_map" => {
+            let table: Vec<[u8; 3]> =
+                serde_json::from_value(spec["lut"].clone()).map_err(parse_error)?;
+            let lut: [[u8; 3]; 256] = table
+                .try_into()
+                .map_err(|_| "Expected 256 gradient entries")?;
+            apply_gradient_map(&mut pixels, &lut);
+        }
+        "wand" => {
+            return Ok(tauri::ipc::Response::new(magic_wand_select(
+                &pixels,
+                width,
+                height,
+                number("startX") as u32,
+                number("startY") as u32,
+                number("tolerance") as u8,
+                spec["contiguous"].as_bool().unwrap_or(true),
+            )))
+        }
+        "clone_stamp" => apply_clone_stamp(
+            &mut pixels,
+            width,
+            height,
+            number("srcX"),
+            number("srcY"),
+            number("dstX"),
+            number("dstY"),
+            radius,
+            number("hardness"),
+            number("opacity"),
+        ),
+        "blur_brush" | "healing" => {
+            let x = number("cx");
+            let y = number("cy");
+            if x >= 0.0 && y >= 0.0 && x < width as f32 && y < height as f32 {
+                if op == "healing" {
+                    apply_spot_healing(&mut pixels, width, height, x, y, radius);
+                } else {
+                    apply_blur_brush(&mut pixels, width, height, x, y, radius, number("strength"));
+                }
+            }
+        }
+        "content_fill" => {
+            if mask.is_empty() {
+                return Err("Missing fill selection".into());
+            }
+            apply_content_aware_fill(
+                &mut pixels,
+                width,
+                height,
+                &mask,
+                spec["iterations"].as_u64().unwrap_or(24).min(256) as usize,
+            );
+        }
+        "resize" | "perspective" => {
+            let w = number("dstW") as u32;
+            let h = number("dstH") as u32;
+            if area == 0
+                || !(1..=100_000_000).contains(&(u64::from(w) * u64::from(h)))
+                || !mask.is_empty()
+            {
+                return Err("Invalid transform".into());
+            }
+            pixels = if op == "resize" {
+                resize_rgba_bilinear(&pixels, width, height, w, h)
+            } else {
+                let corners: [Point; 4] =
+                    serde_json::from_value(spec["corners"].clone()).map_err(parse_error)?;
+                DistortWarp::warp_rgba_perspective(&pixels, width, height, corners, w, h)
+                    .ok_or("Invalid perspective")?
+            };
+        }
+        "inner_glow" => apply_inner_glow(
+            &mut pixels,
+            width,
+            height,
+            &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
+        ),
+        "outer_glow" => apply_outer_glow(
+            &mut pixels,
+            width,
+            height,
+            &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
+        ),
+        "color_overlay" => apply_color_overlay(
+            &mut pixels,
+            &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
+        ),
+        "stroke" => apply_stroke(
+            &mut pixels,
+            width,
+            height,
+            &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
+        ),
+        "inner_shadow" => apply_inner_shadow(
+            &mut pixels,
+            width,
+            height,
+            &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
+        ),
+        "drop_shadow" => apply_drop_shadow(
+            &mut pixels,
+            width,
+            height,
+            &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
+        ),
         "levels" => apply_levels(
             &mut pixels,
             spec["blackPoint"].as_f64().unwrap_or(0.0) as f32,
@@ -2003,8 +2167,7 @@ fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc:
     }
 
     if let Some(orig) = original {
-        let mask = &raw[pixel_len..];
-        blend_with_selection_mask(&orig, &mut pixels, mask);
+        blend_with_selection_mask(&orig, &mut pixels, &mask);
     }
 
     Ok(tauri::ipc::Response::new(pixels))
@@ -2352,4 +2515,98 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Compositor Tauri application");
+}
+
+#[cfg(test)]
+mod binary_op_tests {
+    use super::run_pixel_operation;
+    use serde_json::json;
+    use tauri::ipc::IpcResponse;
+
+    fn extract_bytes(resp: tauri::ipc::Response) -> Vec<u8> {
+        match resp.body().expect("response body") {
+            tauri::ipc::InvokeResponseBody::Raw(b) => b,
+            tauri::ipc::InvokeResponseBody::Json(s) => s.into_bytes(),
+        }
+    }
+
+    #[test]
+    fn binary_brush_respects_selection_mask_and_erase() {
+        // 3x1 transparent image + 3-byte selection mask (only pixel 0 selected)
+        let mut raw = vec![0u8; 12];
+        raw.extend_from_slice(&[255, 0, 0]);
+        let spec = json!({
+            "op": "brush",
+            "width": 3,
+            "height": 1,
+            "maskLen": 3,
+            "brush": {
+                "color": [100, 150, 200],
+                "radius": 2.0,
+                "hardness": 1.0,
+                "opacity": 1.0,
+                "erase": false,
+                "points": [[1.5, 0.5]]
+            }
+        });
+        let out = extract_bytes(run_pixel_operation(spec, raw).expect("brush op"));
+        assert_eq!(&out[0..4], &[100, 150, 200, 255]);
+        assert_eq!(&out[4..12], &[0u8; 8]);
+    }
+
+    #[test]
+    fn binary_gradient_and_selection_ops_roundtrip() {
+        let grad_spec = json!({
+            "op": "gradient",
+            "width": 3,
+            "height": 1,
+            "maskLen": 0,
+            "gradient": {
+                "start": [0.5, 0.5],
+                "end": [2.5, 0.5],
+                "from": [0, 0, 0],
+                "to": [255, 255, 255],
+                "radial": false
+            }
+        });
+        let grad = extract_bytes(run_pixel_operation(grad_spec, vec![0u8; 12]).expect("gradient"));
+        assert_eq!(grad[0], 0);
+        assert_eq!(grad[4], 128);
+        assert_eq!(grad[8], 255);
+
+        let inv = extract_bytes(
+            run_pixel_operation(
+                json!({ "op": "selection_invert", "width": 2, "height": 2 }),
+                vec![255, 0, 128, 255],
+            )
+            .expect("invert"),
+        );
+        assert_eq!(inv, vec![0, 255, 127, 0]);
+
+        // Contract with negative radius
+        let contracted = extract_bytes(
+            run_pixel_operation(
+                json!({ "op": "selection_grow", "width": 3, "height": 3, "radius": -1.0 }),
+                vec![255; 9],
+            )
+            .expect("contract"),
+        );
+        assert_eq!(contracted[4], 255);
+        assert_eq!(contracted[0], 0);
+    }
+
+    #[test]
+    fn binary_op_rejects_mismatched_dimensions_and_oversized_area() {
+        let err = run_pixel_operation(
+            json!({ "op": "invert", "width": 20000, "height": 20000 }),
+            vec![0u8; 16],
+        );
+        assert!(err.is_err());
+
+        let err2 = run_pixel_operation(
+            json!({ "op": "selection_invert", "width": 4, "height": 4 }),
+            vec![0u8; 4],
+        );
+        assert!(err2.is_err());
+    }
 }
