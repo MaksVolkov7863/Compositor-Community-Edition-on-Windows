@@ -2527,6 +2527,389 @@ fn build_app_menu(
     )
 }
 
+fn pack_binary_response<T: Serialize>(
+    meta: &T,
+    payload: &[u8],
+) -> Result<tauri::ipc::Response, String> {
+    let header = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(4 + header.len() + payload.len());
+    out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(payload);
+    Ok(tauri::ipc::Response::new(out))
+}
+
+fn unpack_binary_request<'a, T: serde::de::DeserializeOwned>(
+    request: &'a tauri::ipc::Request<'_>,
+) -> Result<(T, &'a [u8]), String> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("Expected raw binary IPC payload".into());
+    };
+    let len_bytes: [u8; 4] = body
+        .get(..4)
+        .ok_or("Missing binary header length")?
+        .try_into()
+        .unwrap();
+    let header_len = u32::from_le_bytes(len_bytes) as usize;
+    if header_len > 16 * 1024 * 1024 || header_len > body.len().saturating_sub(4) {
+        return Err("Invalid binary header length".into());
+    }
+    let meta: T = serde_json::from_slice(&body[4..4 + header_len]).map_err(|e| e.to_string())?;
+    Ok((meta, &body[4 + header_len..]))
+}
+
+#[tauri::command]
+fn image_decode_raw(file_path: String) -> Result<tauri::ipc::Response, String> {
+    let path = PathBuf::from(&file_path);
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Image")
+        .to_string();
+    match decode_image_file(&path) {
+        Ok(img) => pack_binary_response(
+            &serde_json::json!({
+                "success": true,
+                "width": img.width,
+                "height": img.height,
+                "name": name,
+                "format": img.format
+            }),
+            &img.rgba,
+        ),
+        Err(e) => pack_binary_response(
+            &serde_json::json!({
+                "success": false,
+                "error": e.to_string()
+            }),
+            &[],
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawImageExportHeader {
+    format: String,
+    width: u32,
+    height: u32,
+    default_path: Option<String>,
+}
+
+#[tauri::command]
+fn image_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, String> {
+    let (hdr, rgba): (RawImageExportHeader, &[u8]) = unpack_binary_request(&request)?;
+    let is_webp = hdr.format.eq_ignore_ascii_case("webp");
+    let (title, default_name, filter_label, exts): (&str, String, &str, &[&str]) = if is_webp {
+        (
+            "Export WebP",
+            hdr.default_path
+                .unwrap_or_else(|| "Compositor_Export.webp".to_string()),
+            "WebP Image (*.webp)",
+            &["webp"],
+        )
+    } else {
+        (
+            "Export TIFF",
+            hdr.default_path
+                .unwrap_or_else(|| "Compositor_Export.tif".to_string()),
+            "TIFF Image (*.tif, *.tiff)",
+            &["tif", "tiff"],
+        )
+    };
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title(title)
+        .set_file_name(&default_name)
+        .add_filter(filter_label, exts)
+        .save_file()
+    else {
+        return Ok(ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        });
+    };
+    let encoded = if is_webp {
+        encode_webp(rgba, hdr.width, hdr.height)
+    } else {
+        encode_tiff(rgba, hdr.width, hdr.height)
+    };
+    match encoded {
+        Ok(bytes) => match std::fs::write(&target_path, bytes) {
+            Ok(()) => Ok(ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            }),
+            Err(e) => Ok(ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            }),
+        },
+        Err(e) => Ok(ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+fn psd_decode_layers_raw(file_path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = match std::fs::read(&file_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return pack_binary_response(
+                &serde_json::json!({ "success": false, "error": e.to_string() }),
+                &[],
+            );
+        }
+    };
+    match decode_psd_layers(&bytes) {
+        Ok(decoded) => {
+            let mut layers_meta = Vec::with_capacity(decoded.layers.len());
+            let mut payload = Vec::new();
+            for l in decoded.layers {
+                let byte_len = l.rgba.len();
+                payload.extend_from_slice(&l.rgba);
+                layers_meta.push(serde_json::json!({
+                    "name": l.meta.name,
+                    "x": l.meta.bounds.x,
+                    "y": l.meta.bounds.y,
+                    "width": l.meta.bounds.width,
+                    "height": l.meta.bounds.height,
+                    "opacity": l.meta.opacity,
+                    "blendMode": l.meta.blend_mode,
+                    "visible": l.meta.is_visible,
+                    "clipping": l.meta.clipping,
+                    "byteLen": byte_len
+                }));
+            }
+            pack_binary_response(
+                &serde_json::json!({
+                    "success": true,
+                    "width": decoded.doc.width,
+                    "height": decoded.doc.height,
+                    "resolution": decoded.doc.resolution,
+                    "layers": layers_meta
+                }),
+                &payload,
+            )
+        }
+        Err(e) => pack_binary_response(
+            &serde_json::json!({ "success": false, "error": e.to_string() }),
+            &[],
+        ),
+    }
+}
+
+#[tauri::command]
+fn gif_decode_frames_raw(file_path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = match std::fs::read(&file_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return pack_binary_response(
+                &serde_json::json!({ "success": false, "error": e.to_string() }),
+                &[],
+            );
+        }
+    };
+    match decode_gif_frames(&bytes) {
+        Ok(decoded) => {
+            let mut frames_meta = Vec::with_capacity(decoded.frames.len());
+            let mut payload = Vec::new();
+            for f in decoded.frames {
+                let byte_len = f.rgba.len();
+                payload.extend_from_slice(&f.rgba);
+                frames_meta.push(serde_json::json!({
+                    "width": f.width,
+                    "height": f.height,
+                    "delayMs": f.delay_ms,
+                    "byteLen": byte_len
+                }));
+            }
+            pack_binary_response(
+                &serde_json::json!({
+                    "success": true,
+                    "width": decoded.width,
+                    "height": decoded.height,
+                    "loopCount": decoded.loop_count,
+                    "frames": frames_meta
+                }),
+                &payload,
+            )
+        }
+        Err(e) => pack_binary_response(
+            &serde_json::json!({ "success": false, "error": e.to_string() }),
+            &[],
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGifExportHeader {
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    loop_count: u16,
+    delays_ms: Vec<u32>,
+    default_path: Option<String>,
+}
+
+#[tauri::command]
+fn gif_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, String> {
+    let (hdr, raw): (RawGifExportHeader, &[u8]) = unpack_binary_request(&request)?;
+    let frame_bytes = (hdr.width as usize)
+        .checked_mul(hdr.height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("GIF dimensions overflow")?;
+    if frame_bytes * hdr.delays_ms.len() != raw.len() {
+        return Err("GIF binary frame payload length mismatch".into());
+    }
+    let default_name = hdr
+        .default_path
+        .unwrap_or_else(|| "Compositor_Animation.gif".to_string());
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title("Export Animated GIF")
+        .set_file_name(&default_name)
+        .add_filter("Animated GIF (*.gif)", &["gif"])
+        .save_file()
+    else {
+        return Ok(ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        });
+    };
+    let mut frames = Vec::with_capacity(hdr.delays_ms.len());
+    for (idx, &delay_ms) in hdr.delays_ms.iter().enumerate() {
+        let start = idx * frame_bytes;
+        frames.push(GifFrame {
+            width: hdr.width,
+            height: hdr.height,
+            delay_ms,
+            rgba: raw[start..start + frame_bytes].to_vec(),
+        });
+    }
+    match encode_gif_frames(hdr.width, hdr.height, &frames, hdr.loop_count) {
+        Ok(bytes) => match std::fs::write(&target_path, bytes) {
+            Ok(()) => Ok(ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            }),
+            Err(e) => Ok(ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            }),
+        },
+        Err(e) => Ok(ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+fn movie_extract_frame_raw(
+    file_path: String,
+    time_sec: f64,
+    target_width: Option<u32>,
+    target_height: Option<u32>,
+) -> Result<tauri::ipc::Response, String> {
+    match extract_movie_frame(&file_path, time_sec, target_width, target_height) {
+        Ok(frame) => pack_binary_response(
+            &serde_json::json!({
+                "success": true,
+                "width": frame.width,
+                "height": frame.height
+            }),
+            &frame.rgba,
+        ),
+        Err(e) => pack_binary_response(
+            &serde_json::json!({ "success": false, "error": e.to_string() }),
+            &[],
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTrimRectHeader {
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    tolerance: u8,
+}
+
+#[tauri::command]
+fn rust_calculate_trim_rect_raw(
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<MaskBounds>, String> {
+    let (hdr, pixels): (RawTrimRectHeader, &[u8]) = unpack_binary_request(&request)?;
+    let expected = u64::from(hdr.width) * u64::from(hdr.height) * 4;
+    if expected == 0 || pixels.len() as u64 != expected {
+        return Err("Trim dimensions mismatch".into());
+    }
+    Ok(calculate_trim_rect(
+        pixels,
+        hdr.width,
+        hdr.height,
+        hdr.tolerance,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRemoveBgHeader {
+    width: u32,
+    height: u32,
+    settings: Option<VisionSettings>,
+}
+
+#[tauri::command]
+async fn rust_remove_background_raw(
+    request: tauri::ipc::Request<'_>,
+    vision_state: State<'_, VisionModelState>,
+) -> Result<tauri::ipc::Response, String> {
+    let (hdr, raw): (RawRemoveBgHeader, &[u8]) = unpack_binary_request(&request)?;
+    let area = u64::from(hdr.width) * u64::from(hdr.height);
+    if !(1..=100_000_000).contains(&area) || raw.len() as u64 != area * 4 {
+        return Err("Invalid remove_background dimensions".into());
+    }
+    let mut pixels = raw.to_vec();
+    let active_id = vision_state
+        .active_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_background_auto(
+            &mut pixels,
+            hdr.width,
+            hdr.height,
+            &hdr.settings.unwrap_or_default(),
+            active_id.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(pixels))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2573,12 +2956,17 @@ pub fn run() {
             dialog_save_file,
             fs_read_file,
             image_decode,
+            image_decode_raw,
             image_export_tiff,
             image_export_webp,
+            image_export_raw,
             gif_decode_frames,
+            gif_decode_frames_raw,
             gif_export_frames,
+            gif_export_raw,
             movie_probe,
             movie_extract_frame,
+            movie_extract_frame_raw,
             movie_export_processed,
             project_watch,
             set_menu_state,
@@ -2614,6 +3002,7 @@ pub fn run() {
             rust_apply_spot_healing,
             rust_apply_content_aware_fill,
             rust_calculate_trim_rect,
+            rust_calculate_trim_rect_raw,
             rust_resize_bilinear,
             raster_ipc::raster_commit,
             raster_ipc::raster_update_scene,
@@ -2625,12 +3014,14 @@ pub fn run() {
             rust_subject_raw,
             rust_select_subject,
             rust_remove_background,
+            rust_remove_background_raw,
             vision_list_models,
             vision_download_model,
             vision_delete_model,
             vision_set_active_model,
             psd_inspect,
             psd_decode_layers,
+            psd_decode_layers_raw,
             rust_apply_clone_stamp,
             rust_apply_filter_raw,
         ])

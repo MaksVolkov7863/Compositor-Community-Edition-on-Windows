@@ -21,23 +21,28 @@
             : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
 
-    function uint8ToBase64(bytes) {
-        const view = toUint8(bytes);
-        let binary = '';
-        const chunk = 0x8000;
-        for (let i = 0; i < view.length; i += chunk) {
-            binary += String.fromCharCode.apply(null, view.subarray(i, i + chunk));
+    function packBinaryPacket(headerObj, ...chunks) {
+        const header = new TextEncoder().encode(JSON.stringify(headerObj));
+        const bodyLen = chunks.reduce((sum, c) => sum + (c ? c.length : 0), 0);
+        const packet = new Uint8Array(4 + header.length + bodyLen);
+        new DataView(packet.buffer).setUint32(0, header.length, true);
+        packet.set(header, 4);
+        let offset = 4 + header.length;
+        for (const chunk of chunks) {
+            if (!chunk || !chunk.length) continue;
+            packet.set(chunk, offset);
+            offset += chunk.length;
         }
-        return btoa(binary);
+        return packet;
     }
 
-    function base64ToUint8(b64) {
-        const binary = atob(b64);
-        const out = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-            out[i] = binary.charCodeAt(i);
-        }
-        return out;
+    function unpackBinaryPacket(buffer) {
+        const raw = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+        if (raw.length < 4) throw new Error('Truncated binary IPC response');
+        const headerLen = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getUint32(0, true);
+        if (headerLen > raw.length - 4) throw new Error('Invalid binary IPC header length');
+        const meta = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + headerLen)));
+        return { meta, bytes: raw.subarray(4 + headerLen) };
     }
 
     // Zero-base64 binary IPC: sends raw RGBA8 (+ optional trailing selection mask)
@@ -45,12 +50,7 @@
     async function invokeRawFilter(rgba, spec, selectionMask = null) {
         const px = toUint8(rgba);
         const mask = selectionMask?.length ? toUint8(selectionMask) : null;
-        const header = new TextEncoder().encode(JSON.stringify({ ...spec, maskLen: mask?.length || 0 }));
-        const packet = new Uint8Array(4 + header.length + px.length + (mask?.length || 0));
-        new DataView(packet.buffer).setUint32(0, header.length, true);
-        packet.set(header, 4);
-        packet.set(px, 4 + header.length);
-        if (mask) packet.set(mask, 4 + header.length + px.length);
+        const packet = packBinaryPacket({ ...spec, maskLen: mask?.length || 0 }, px, mask);
         return new Uint8ClampedArray(await invoke('rust_apply_filter_raw', packet));
     }
 
@@ -65,35 +65,31 @@
         readFile: (filePath) => invoke('fs_read_file', { filePath }),
 
         decodeImage: async (filePath) => {
-            const res = await invoke('image_decode', { filePath });
-            if (res && res.success && typeof res.data === 'string') {
-                res.data = base64ToUint8(res.data);
+            const { meta, bytes } = unpackBinaryPacket(await invoke('image_decode_raw', { filePath }));
+            if (meta && meta.success) {
+                meta.data = bytes;
             }
-            return res;
+            return meta;
         },
 
         exportTIFF: (options) => {
             const bytes = toUint8(options.rgba);
-            return invoke('image_export_tiff', {
-                options: {
-                    width: options.width,
-                    height: options.height,
-                    rgba_base64: uint8ToBase64(bytes),
-                    defaultPath: options.defaultPath || null
-                }
-            });
+            return invoke('image_export_raw', packBinaryPacket({
+                format: 'tiff',
+                width: options.width,
+                height: options.height,
+                defaultPath: options.defaultPath || null
+            }, bytes));
         },
 
         exportWebP: (options) => {
             const bytes = toUint8(options.rgba);
-            return invoke('image_export_webp', {
-                options: {
-                    width: options.width,
-                    height: options.height,
-                    rgba_base64: uint8ToBase64(bytes),
-                    defaultPath: options.defaultPath || null
-                }
-            });
+            return invoke('image_export_raw', packBinaryPacket({
+                format: 'webp',
+                width: options.width,
+                height: options.height,
+                defaultPath: options.defaultPath || null
+            }, bytes));
         },
 
         watchProject: (filePath) => invoke('project_watch', { filePath: filePath || null }),
@@ -110,7 +106,7 @@
         }
     };
 
-    // Direct access to native Rust engine commands (zero-base64 raw binary IPC where supported)
+    // Direct access to native Rust engine commands (100% zero-base64 raw binary IPC)
     root.compositorRust = {
         inspectComp: (filePath) => invoke('comp_inspect', { filePath }),
         loadComp: (filePath) => invoke('comp_load', { filePath }),
@@ -118,15 +114,16 @@
         inspectPsd: (filePath) => invoke('psd_inspect', { filePath }),
 
         decodePsdLayers: async (filePath) => {
-            const res = await invoke('psd_decode_layers', { filePath });
-            if (res && res.success && Array.isArray(res.layers)) {
-                for (const l of res.layers) {
-                    if (typeof l.rgbaBase64 === 'string') {
-                        l.rgba = base64ToUint8(l.rgbaBase64);
-                    }
+            const { meta, bytes } = unpackBinaryPacket(await invoke('psd_decode_layers_raw', { filePath }));
+            if (meta && meta.success && Array.isArray(meta.layers)) {
+                let offset = 0;
+                for (const l of meta.layers) {
+                    const len = l.byteLen || 0;
+                    l.rgba = bytes.subarray(offset, offset + len);
+                    offset += len;
                 }
             }
-            return res;
+            return meta;
         },
 
         applyCloneStamp: (rgba, width, height, srcX, srcY, dstX, dstY, radius, hardness = 0.5, opacity = 1) =>
@@ -253,41 +250,41 @@
             invokeRawFilter(rgba, { op: 'mesh_warp', width, height, grid }, mask),
 
         decodeGifFrames: async (filePath) => {
-            const res = await invoke('gif_decode_frames', { filePath });
-            if (res && res.success && Array.isArray(res.frames)) {
-                for (const f of res.frames) {
-                    if (typeof f.rgbaBase64 === 'string') {
-                        f.rgba = base64ToUint8(f.rgbaBase64);
-                    }
+            const { meta, bytes } = unpackBinaryPacket(await invoke('gif_decode_frames_raw', { filePath }));
+            if (meta && meta.success && Array.isArray(meta.frames)) {
+                let offset = 0;
+                for (const f of meta.frames) {
+                    const len = f.byteLen || 0;
+                    f.rgba = bytes.subarray(offset, offset + len);
+                    offset += len;
                 }
             }
-            return res;
+            return meta;
         },
 
         exportGif: (options) => {
-            const frames = (options.frames || []).map(f => ({
-                delayMs: f.delayMs || 100,
-                rgbaBase64: uint8ToBase64(toUint8(f.rgba))
-            }));
-            return invoke('gif_export_frames', {
-                options: {
-                    width: options.width,
-                    height: options.height,
-                    loopCount: options.loopCount || 0,
-                    frames,
-                    defaultPath: options.defaultPath || null
-                }
-            });
+            const frames = options.frames || [];
+            const delaysMs = frames.map(f => f.delayMs || 100);
+            const chunks = frames.map(f => toUint8(f.rgba));
+            return invoke('gif_export_raw', packBinaryPacket({
+                width: options.width,
+                height: options.height,
+                loopCount: options.loopCount || 0,
+                delaysMs,
+                defaultPath: options.defaultPath || null
+            }, ...chunks));
         },
 
         probeMovie: (filePath) => invoke('movie_probe', { filePath }),
 
         extractMovieFrame: async (filePath, timeSec = 0, targetWidth = null, targetHeight = null) => {
-            const res = await invoke('movie_extract_frame', { filePath, timeSec, targetWidth, targetHeight });
-            if (res && res.success && typeof res.rgbaBase64 === 'string') {
-                res.rgba = base64ToUint8(res.rgbaBase64);
+            const { meta, bytes } = unpackBinaryPacket(await invoke('movie_extract_frame_raw', {
+                filePath, timeSec, targetWidth, targetHeight
+            }));
+            if (meta && meta.success) {
+                meta.rgba = bytes;
             }
-            return res;
+            return meta;
         },
 
         exportMovie: (options) => invoke('movie_export_processed', { options }),
@@ -314,7 +311,7 @@
             invokeRawFilter(rgba, { op: 'content_fill', width, height, iterations }, mask),
 
         calculateTrimRect: (rgba, width, height, tolerance = 0) =>
-            invoke('rust_calculate_trim_rect', { rgbaBase64: uint8ToBase64(rgba), width, height, tolerance }),
+            invoke('rust_calculate_trim_rect_raw', packBinaryPacket({ width, height, tolerance }, toUint8(rgba))),
 
         resizeBilinear: (rgba, width, height, dstW, dstH) =>
             invokeRawFilter(rgba, { op: 'resize', width, height, dstW, dstH }),
@@ -334,9 +331,9 @@
         },
 
         removeBackground: async (rgba, width, height, settings = null) => {
-            const buf = await invoke('rust_remove_background', {
-                rgbaBase64: uint8ToBase64(rgba), width, height, settings
-            });
+            const buf = await invoke('rust_remove_background_raw', packBinaryPacket({
+                width, height, settings
+            }, toUint8(rgba)));
             return new Uint8ClampedArray(buf);
         },
 
