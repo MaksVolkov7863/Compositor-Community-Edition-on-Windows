@@ -3011,6 +3011,14 @@ class CompositorEngine {
     applyDither(layerId, options = {}) {
         const layer = this.layers.find(l => l.id === layerId);
         if (!layer || !layer.canvas) return false;
+        const method = typeof options === 'string' ? options : (options.method || 'bayer4');
+        const opts = typeof options === 'object' ? options : {};
+        const palette = opts.palette || 'mono';
+        const spread = opts.spread !== undefined ? opts.spread : 64;
+        const chunky = Math.max(1, parseInt(opts.chunky, 10) || 1);
+        if (this._applyRustPixelOp(layer, 'Filter: Dither', (rust, px) =>
+            rust.applyDither(px, layer.width, layer.height, method, palette, spread, chunky)
+        )) return true;
         const ok = moduleApplyDither(layer, options);
         if (ok) {
             this.recordHistory('Filter: Dither');
@@ -3023,6 +3031,15 @@ class CompositorEngine {
     applyScanlines(layerId, options = {}) {
         const layer = this.layers.find(l => l.id === layerId);
         if (!layer || !layer.canvas) return false;
+        const spacing = Math.max(2, parseInt(options.lineSpacing || options.spacing, 10) || 4);
+        const lineWidth = Math.max(1, parseInt(options.lineWidth || options.thickness, 10) || 1);
+        const intensity = options.intensity !== undefined ? options.intensity : (options.opacity !== undefined ? options.opacity : 0.5);
+        const horizontal = (options.orientation || 'horizontal') === 'horizontal';
+        const glow = options.glow || 0;
+        const blackLevel = options.blackLevel || 0;
+        if (this._applyRustPixelOp(layer, 'Filter: Scanlines', (rust, px) =>
+            rust.applyScanlines(px, layer.width, layer.height, spacing, lineWidth, intensity, horizontal, glow, blackLevel)
+        )) return true;
         const ok = moduleApplyScanlines(layer, options);
         if (ok) {
             this.recordHistory('Filter: Scanlines');
@@ -3035,6 +3052,12 @@ class CompositorEngine {
     applyVignette(layerId, options = {}) {
         const layer = this.layers.find(l => l.id === layerId);
         if (!layer || !layer.canvas) return false;
+        const amount = options.amount !== undefined ? options.amount : 0.5;
+        const radius = options.radius !== undefined ? options.radius : 0.8;
+        const roundness = options.roundness !== undefined ? options.roundness : 1.0;
+        if (this._applyRustPixelOp(layer, 'Filter: Vignette', (rust, px) =>
+            rust.applyVignette(px, layer.width, layer.height, amount, radius, roundness)
+        )) return true;
         const ok = moduleApplyVignette(layer, options);
         if (ok) {
             this.recordHistory('Filter: Vignette');
@@ -3046,6 +3069,9 @@ class CompositorEngine {
     applySharpen(layerId, amount = 0.5) {
         const layer = this.layers.find(l => l.id === layerId);
         if (!layer || !layer.canvas) return false;
+        if (this._applyRustPixelOp(layer, 'Filter: Sharpen', (rust, px) =>
+            rust.applySharpen(px, layer.width, layer.height, amount)
+        )) return true;
         const ok = moduleApplySharpen(layer, amount);
         if (ok) {
             this.recordHistory('Filter: Sharpen');
@@ -3057,6 +3083,11 @@ class CompositorEngine {
     applyBloomGlow(layerId, options = {}) {
         const layer = this.layers.find(l => l.id === layerId);
         if (!layer || !layer.canvas) return false;
+        const threshold = options.threshold !== undefined ? options.threshold : 180;
+        const intensity = options.intensity !== undefined ? options.intensity : 0.6;
+        if (this._applyRustPixelOp(layer, 'Filter: Bloom / Glow', (rust, px) =>
+            rust.applyBloomGlow(px, threshold, intensity)
+        )) return true;
         const ok = moduleApplyBloomGlow(layer, options);
         if (ok) {
             this.recordHistory('Filter: Bloom / Glow');

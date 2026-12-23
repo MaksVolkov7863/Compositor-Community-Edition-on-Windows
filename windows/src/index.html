@@ -1642,9 +1642,16 @@
         async function openPath(filePath) {
             try {
                 if (extensionOf(filePath) === 'comp') {
-                    const readRes = await window.electronAPI.readFile(filePath);
-                    if (!readRes.success) throw new Error(readRes.error);
-                    const project = await ProjectStore.deserializeProject(readRes.data, window.JSZip);
+                    let project;
+                    if (window.compositorRust && window.compositorRust.loadComp) {
+                        const res = await window.compositorRust.loadComp(filePath);
+                        if (!res.success) throw new Error(res.error);
+                        project = await ProjectStore.reconstructFromManifest(res.manifest, res.assets);
+                    } else {
+                        const readRes = await window.electronAPI.readFile(filePath);
+                        if (!readRes.success) throw new Error(readRes.error);
+                        project = await ProjectStore.deserializeProject(readRes.data, window.JSZip);
+                    }
                     DocumentTabs.open(baseName(filePath), filePath, () => loadProjectIntoEngine(project));
                 } else {
                     const image = await decodeImageFile(filePath);
@@ -1745,14 +1752,14 @@
         }
 
         async function handleSaveProject(saveAs = false) {
-            const zipBase64 = await ProjectStore.serializeProject({
+            const projectSnapshot = {
                 width: engine.width,
                 height: engine.height,
                 resolution: engine.resolution,
                 activeLayerId: engine.activeLayerId,
                 guides: engine.guides,
                 layers: engine.layers
-            }, window.JSZip);
+            };
 
             if (window.electronAPI) {
                 const tab = DocumentTabs.active;
@@ -1766,7 +1773,14 @@
                     if (saveRes.canceled || !saveRes.filePath) return;
                     filePath = saveRes.filePath;
                 }
-                const writeRes = await window.electronAPI.writeFile(filePath, zipBase64);
+                let writeRes;
+                if (window.compositorRust && window.compositorRust.saveComp) {
+                    const { manifest, assets } = ProjectStore.buildCompPayload(projectSnapshot);
+                    writeRes = await window.compositorRust.saveComp(filePath, manifest, assets);
+                } else {
+                    const zipBase64 = await ProjectStore.serializeProject(projectSnapshot, window.JSZip);
+                    writeRes = await window.electronAPI.writeFile(filePath, zipBase64);
+                }
                 if (writeRes.success) {
                     DocumentTabs.setFile(filePath, baseName(filePath));
                     engine.notifyStatus('Project saved successfully.');
@@ -1774,6 +1788,7 @@
                     engine.notifyStatus(`Couldn't save: ${writeRes.error}`);
                 }
             } else {
+                const zipBase64 = await ProjectStore.serializeProject(projectSnapshot, window.JSZip);
                 const a = document.createElement('a');
                 a.href = 'data:application/zip;base64,' + zipBase64;
                 a.download = 'Artwork.comp';
@@ -1931,9 +1946,15 @@
                 const tab = DocumentTabs.active;
                 if (!tab || tab.filePath !== filePath) return;
                 if (!confirm(`${baseName(filePath)} was changed outside Compositor. Reload it?`)) return;
-                const readRes = await window.electronAPI.readFile(filePath);
-                if (!readRes.success) return;
-                loadProjectIntoEngine(await ProjectStore.deserializeProject(readRes.data, window.JSZip));
+                if (window.compositorRust && window.compositorRust.loadComp) {
+                    const res = await window.compositorRust.loadComp(filePath);
+                    if (!res.success) return;
+                    loadProjectIntoEngine(await ProjectStore.reconstructFromManifest(res.manifest, res.assets));
+                } else {
+                    const readRes = await window.electronAPI.readFile(filePath);
+                    if (!readRes.success) return;
+                    loadProjectIntoEngine(await ProjectStore.deserializeProject(readRes.data, window.JSZip));
+                }
                 engine.notifyStatus('Reloaded changes made outside Compositor.');
             });
         }

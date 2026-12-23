@@ -151,8 +151,8 @@ function applyScanlines(layer, options = {}) {
             if (!isLine) {
                 const factor = Math.max(0, 1 - intensity * (1 - glow * 0.005));
                 data[i] = Math.round(data[i] * factor + blackLevel);
-                data[i + 1] = Math.round(data[i] * factor + blackLevel);
-                data[i + 2] = Math.round(data[i] * factor + blackLevel);
+                data[i + 1] = Math.round(data[i + 1] * factor + blackLevel);
+                data[i + 2] = Math.round(data[i + 2] * factor + blackLevel);
             } else if (blackLevel > 0) {
                 data[i] = Math.min(255, data[i] + blackLevel);
                 data[i + 1] = Math.min(255, data[i + 1] + blackLevel);
@@ -191,8 +191,8 @@ function applyVignette(layer, options = {}) {
                 const vigFactor = Math.min(1, (dist - maxDist * 0.5) / (maxDist * 0.5));
                 const darken = 1 - (vigFactor * amount);
                 data[i] = Math.max(0, Math.round(data[i] * darken));
-                data[i + 1] = Math.max(0, Math.round(data[i] * darken));
-                data[i + 2] = Math.max(0, Math.round(data[i] * darken));
+                data[i + 1] = Math.max(0, Math.round(data[i + 1] * darken));
+                data[i + 2] = Math.max(0, Math.round(data[i + 2] * darken));
             }
         }
     }

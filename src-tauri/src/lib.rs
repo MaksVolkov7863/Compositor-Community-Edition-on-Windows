@@ -1,7 +1,7 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
-use compositor_format::{decode_image_file, encode_tiff, CompPackage};
+use compositor_format::{decode_image_file, encode_tiff, CompDocument, CompManifest, CompPackage};
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_camera_raw, apply_color_overlay, apply_dither,
     apply_exposure, apply_film_grain, apply_gaussian_blur, apply_gradient_map,
@@ -465,6 +465,107 @@ fn set_menu_state(
 fn comp_inspect(file_path: String) -> Result<serde_json::Value, String> {
     let doc = CompPackage::load(&file_path).map_err(|e| e.to_string())?;
     serde_json::to_value(&doc.manifest).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompLoadResult {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<CompManifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assets: Option<HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Loads and validates a `.comp` v1–v11 package natively in Rust without JSZip.
+#[tauri::command]
+fn comp_load(file_path: String) -> CompLoadResult {
+    match CompPackage::load(&file_path) {
+        Ok(doc) => {
+            let assets = doc
+                .assets
+                .into_iter()
+                .map(|(k, v)| (k, BASE64.encode(&v)))
+                .collect();
+            CompLoadResult {
+                success: true,
+                manifest: Some(doc.manifest),
+                assets: Some(assets),
+                error: None,
+            }
+        }
+        Err(e) => CompLoadResult {
+            success: false,
+            manifest: None,
+            assets: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Atomically saves a `.comp` package natively in Rust without JSZip.
+#[tauri::command]
+fn comp_save(
+    file_path: String,
+    manifest: CompManifest,
+    assets: HashMap<String, String>,
+    watcher_state: State<'_, ProjectWatcherState>,
+) -> FsWriteResult {
+    let is_watched = watcher_state
+        .watched_path
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|p| p == std::path::Path::new(&file_path))
+        .unwrap_or(false);
+
+    if is_watched {
+        watcher_state.internal_save.store(true, Ordering::SeqCst);
+    }
+
+    let mut raw_assets = HashMap::with_capacity(assets.len());
+    for (name, b64) in assets {
+        match BASE64.decode(&b64) {
+            Ok(bytes) => {
+                raw_assets.insert(name, bytes);
+            }
+            Err(e) => {
+                if is_watched {
+                    watcher_state.internal_save.store(false, Ordering::SeqCst);
+                }
+                return FsWriteResult {
+                    success: false,
+                    path: None,
+                    error: Some(format!("Invalid base64 for asset {name}: {e}")),
+                };
+            }
+        }
+    }
+
+    let doc = CompDocument {
+        manifest,
+        assets: raw_assets,
+    };
+
+    let res = match CompPackage::save(&file_path, &doc) {
+        Ok(()) => FsWriteResult {
+            success: true,
+            path: Some(file_path),
+            error: None,
+        },
+        Err(e) => FsWriteResult {
+            success: false,
+            path: None,
+            error: Some(e.to_string()),
+        },
+    };
+
+    if is_watched {
+        watcher_state.internal_save.store(false, Ordering::SeqCst);
+    }
+
+    res
 }
 
 /// Native Rust Rayon-accelerated Gaussian Blur (binary IPC via `tauri::ipc::Response`).
@@ -1074,6 +1175,8 @@ pub fn run() {
             project_watch,
             set_menu_state,
             comp_inspect,
+            comp_load,
+            comp_save,
             rust_apply_gaussian_blur,
             rust_apply_curves,
             rust_apply_levels,

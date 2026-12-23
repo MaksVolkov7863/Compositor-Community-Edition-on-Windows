@@ -86,6 +86,8 @@
     // Direct access to native Rust engine commands (binary ArrayBuffer responses)
     root.compositorRust = {
         inspectComp: (filePath) => invoke('comp_inspect', { filePath }),
+        loadComp: (filePath) => invoke('comp_load', { filePath }),
+        saveComp: (filePath, manifest, assets) => invoke('comp_save', { filePath, manifest, assets }),
 
         applyGaussianBlur: async (rgba, width, height, radius, preserveTransparency = true) => {
             const buf = await invoke('rust_apply_gaussian_blur', {

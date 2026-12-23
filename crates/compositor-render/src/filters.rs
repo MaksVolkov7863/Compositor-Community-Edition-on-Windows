@@ -48,6 +48,9 @@ pub fn apply_levels(
     }
 
     pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
         px[0] = lut[px[0] as usize];
         px[1] = lut[px[1] as usize];
         px[2] = lut[px[2] as usize];
