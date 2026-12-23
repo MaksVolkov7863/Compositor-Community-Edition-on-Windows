@@ -6,15 +6,27 @@ $destination = Join-Path $PSScriptRoot '../src-tauri/gpu-runtime'
 $cache = Join-Path ([System.IO.Path]::GetTempPath()) 'Compositor-NuGet'
 [System.IO.Directory]::CreateDirectory($cache) | Out-Null
 
+function Get-CompositorDigest {
+    param([string]$Path)
+    $stream = [System.IO.File]::OpenRead($Path)
+    $hash = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [System.BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $hash.Dispose()
+        $stream.Dispose()
+    }
+}
+
 function Copy-CompositorRuntime {
     param([string]$Id, [string]$Version, [string]$Digest, [string[]]$Entries)
     $name = $Id.ToLowerInvariant()
     $file = "$name.$Version.nupkg"
     $path = Join-Path $cache $file
-    if (!(Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path).Hash -ne $Digest) {
+    if (!(Test-Path -LiteralPath $path) -or (Get-CompositorDigest -Path $path) -ne $Digest) {
         Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$name/$Version/$file" -UseBasicParsing -OutFile $path
     }
-    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Digest) {
+    if ((Get-CompositorDigest -Path $path) -ne $Digest) {
         throw "Unexpected SHA256 for $file"
     }
     $zip = [System.IO.Compression.ZipFile]::OpenRead($path)

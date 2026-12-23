@@ -11,11 +11,14 @@ fn main() {
             .status()
             .expect("PowerShell is required to stage DirectML");
         assert!(status.success(), "DirectML staging failed");
-        for name in ["onnxruntime.dll", "DirectML.dll"] {
+        for (name, size) in [
+            ("onnxruntime.dll", 17_328_152),
+            ("DirectML.dll", 18_527_776),
+        ] {
             let path = std::path::Path::new("gpu-runtime").join(name);
             println!("cargo:rerun-if-changed={}", path.display());
             let bytes = std::fs::metadata(&path).expect("Missing runtime DLL").len();
-            assert!(bytes > 1_000_000, "Incomplete runtime DLL: {name}");
+            assert_eq!(bytes, size, "Unexpected runtime DLL length: {name}");
             println!("cargo:warning=Staged {name} ({bytes} bytes)");
         }
     }
