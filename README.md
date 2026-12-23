@@ -1,5 +1,13 @@
 # Compositor (Windows Community Edition)
 
+## TauriG development builds
+
+This branch uses Tauri v2 with the renderer in `windows/src`. The Electron instructions below apply to the legacy application. For Tauri, use **Actions → Native Rust & Tauri v2 CI** on this branch. Download the installer artifacts only from a successful run. Local development uses `npm --prefix windows ci` and `npx @tauri-apps/cli@2 dev` from the repository root with Rust, MSVC build tools and WebView2 installed.
+
+Legacy layers use manifest v9. Filter, animated GIF and linked movie layers use the Windows v25 extension. GIF frames are stored as RGBA8 assets in images/. Keep linked movie sources available and install ffmpeg and ffprobe on PATH. Older readers may reject these projects. Keep backups before exchanging them with other editions.
+
+The default build uses local saliency. Experimental Windows neural inference requires the directml feature, a compatible ONNX Runtime DirectML distribution and a downloaded model. A successful cargo check does not verify GPU execution. Check inference on the target device before relying on acceleration.
+
 > [!NOTE]
 > **Windows Community Edition**: Looking for the Windows build? Download ready-to-run installers and portable executables from **[Releases](https://github.com/MaksVolkov7863/Compositor-Community-Edition-on-Windows/releases)**!
 > 

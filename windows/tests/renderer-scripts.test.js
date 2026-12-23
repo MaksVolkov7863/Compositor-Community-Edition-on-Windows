@@ -76,3 +76,17 @@ describe('Renderer scripts load without Node integration', () => {
         assert.deepEqual(missing, []);
     });
 });
+
+it('Tauri bridge forwards raw pixels, mask and command metadata', async () => {
+    const calls = [];
+    const window = { __TAURI__: { event: {listen() {}}, core: {
+        async invoke(name, data, options) {
+            calls.push([name, Array.from(data), JSON.parse(options.headers['x-compositor-op'])]);
+            return data.slice(0, 4);
+        }
+    }}};
+    vm.runInNewContext(fs.readFileSync(path.join(srcDir,'tauri-bridge.js'),'utf8'), {window, Uint8Array});
+    const result = await window.compositorRust.applyInvert(Uint8Array.of(1,2,3,4), Uint8Array.of(127));
+    assert.deepEqual([...result],[1,2,3,4]);
+    assert.deepEqual(calls,[['rust_apply_filter_raw',[1,2,3,4,127],{op:'invert',maskLen:1}]]);
+});

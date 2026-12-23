@@ -388,7 +388,7 @@ impl CompPackage {
             let key = name.strip_prefix("images/").unwrap_or(&name).to_string();
             validate_asset_filename(&key)?;
             if entry.size() > remaining || assets.contains_key(&key) {
-                return Err(FormatError::Validation("Invalid asset budget or key".into()));
+                return Err(FormatError::Validation("Invalid asset".into()));
             }
             let mut buf = Vec::new();
             entry.take(remaining + 1).read_to_end(&mut buf)?;
