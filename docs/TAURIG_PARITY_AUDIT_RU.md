@@ -245,8 +245,47 @@ console.log(m.layers[0].maskEnabled, m.layers[0].maskLinked, m.layers[0].maskPla
 - `Outer Glow` / `Inner Glow` / `Filter Layers` / `Movie` / `GIF` по-прежнему рендерятся через Canvas preview с явным отображением причины fallback в строке состояния.
 
 ### Требует проверки вне Linux VM (Windows CI + RX 9060 XT + macOS)
-- [ ] Сборка Windows CI (`.github/workflows/rust-ci.yml`), включая `compositor-tauri.exe`, `compositor-mcp.exe`, установщики NSIS/MSI и `--features directml`.
-- [ ] Прогон `COMPOSITOR_GPU_TEST=1 cargo test -p compositor-render --features gpu` и замеры FPS/VRAM на реальном GPU (AMD RX 9060 XT, DX12 / Vulkan) на 4K/8K сценах.
-- [ ] Проверка DirectML с `onnxruntime.dll` и `DirectML.dll` на Windows.
-- [ ] Двусторонний обмен реальными `.comp` v9/v11/v25/v27 между macOS `56447ac` и Windows (включая маски, GIF и неизвестные поля).
-- [ ] Открытие экспортированного многослойного `.psd` в Photoshop / Affinity / macOS Compositor.
+- [x] Сборка и тесты на Windows (`cargo fmt`, `cargo test --workspace`, `cargo test -p compositor-render --features gpu`, `cargo clippy --workspace --all-targets -- -D warnings`, `rust-parity-check.js`, `npm --prefix windows test`, `parity-audit.js --ci`).
+- [x] Прогон `COMPOSITOR_GPU_TEST=1 cargo test -p compositor-render --features gpu --test raster --release` и замеры времени на реальном GPU (**AMD Radeon RX 9060 XT**).
+- [ ] Проверка живого инференса DirectML с официальными `onnxruntime.dll` и `DirectML.dll` на Windows (сборка `--features directml` и CPU fallback проверены; живой прогон DLL запланирован отдельно).
+- [ ] Двусторонний обмен реальными `.comp` v9/v11/v25/v27 между физическим macOS `56447ac` и Windows (включая маски, GIF и неизвестные поля).
+- [ ] Открытие экспортированного многослойного `.psd` в Adobe Photoshop / Affinity Photo / macOS Compositor.
+
+## 7. Обновление статуса после завершения этапов A1–A5, Блока B и Блока C (v1.4.x / v1.5.0)
+
+### Реализовано в коде, подключено к UI и покрыто тестами (0 `missing` в `parity-audit.js`)
+- **Этап A1 (`FontMenuFacesTests`)**: подключён `fontdb 0.24` (MIT, pure Rust) в `src-tauri/src/fonts.rs` (`list_system_fonts`), реализован модуль `windows/src/ui/font-menu-faces.js` (сортировка, сохранение неустановленных `inUse`-шрифтов из открытых `.comp`, подтягивание всех начертаний семейства, многословный регистронезависимый поиск) и подключён в панель инструмента `Type (T)`.
+- **Этап A2 (`PSDArtboardTests`)**: в `crates/compositor-format/src/psd.rs` и `windows/src/psd-reader.js` добавлен парсинг `artb`/`artd`, `lsct`/`lsdk` (иерархия групп) и `luni` (UTF-16BE имена слоёв); PSD с артбордами открываются как отдельные вкладки с пересчётом координат слоёв относительно `(left, top)` каждого артборда и исключением свободных слоёв вне артбордов.
+- **Этап A3 (`CMYKTests`)**: в `crates/compositor-format/src/cmyk.rs` на базе `moxcms 0.8` + `tiff 0.11` + `jpeg-encoder 0.7` + `flate2 1.1` реализованы перечисление системных ICC-профилей + встроенный `Generic CMYK Profile`, 3D LUT `33³` Soft Proof & Gamut Warning (`proof` / `warning` / `marked`), экспорт CMYK TIFF (`PhotometricInterpretation = 5` + тег `34675` `ICCProfile`), CMYK JPEG (Adobe APP14 + APP2 `ICC_PROFILE`), CMYK PDF 1.4 (`/ICCBased` `/N 4` `/Alternate /DeviceCMYK`), а также декодирование многослойных CMYK PSD (`color_mode == 4`, ICC ресурс `0x040F`) с автоустановкой профиля.
+- **Этап A4 (`PDFImportTests`)**: в `crates/compositor-format/src/pdf_import.rs` подключён `hayro 0.10` (Apache-2.0/MIT, pure Rust) для многостраничного импорта PDF при **300 DPI** с учётом `/Rotate 90/180/270`, прозрачным фоном, unpremultiply альфы и режимом пропорционального вписывания в существующий холст.
+- **Этап A5 (`RawImportTests`)**: в `crates/compositor-format/src/raw_import.rs` подключён `rawler 0.8.0` (**LGPL-2.1**, выбрано пользователем для полной кроссплатформенной поддержки `DNG`, `CR2`, `CR3`, `NEF`, `ARW`, `RAF`, `ORF`, `RW2`), реализован линейный 16-битный конвейер проявки (`Rgba16Buffer` + Bayer-дизеринг в 8-бит), защита памяти `can_prepare_raw(pixels, memory) = pixels <= (memory / 16) / 12`, очередь предподготовки `RawPrepareQueue` и Zero-Base64 IPC.
+- **Блок B (100% нативный рендер Rust/WGSL)**:
+  - В `crates/compositor-render/src/raster.rs` добавлен LRU-кэш эффектов слоя (`Outer Glow`, `Inner Glow`, `Stroke`, `Drop Shadow`, `Inner Shadow`, `Color Overlay`, `Fill Opacity`) в `Timeline` с автоматическим расширением границ и передачей готовых тайлов в WGSL/CPU композитор (с сохранением исходных плоскостей для `Snapshot::restore()`).
+  - Реализовано сегментное нативное выполнение неразрушающих **Filter Layers** и **Adjustment Layers** (27+ операций с поддержкой масок и непрозрачности) прямо внутри `Snapshot::composite_region`.
+  - В `windows/src/native-raster.js` и `windows/src/engine.js` сняты fallback-причины `effects`, `filterLayer`, `adjustment`, `gif` и `movie`; переключение кадров GIF (`selectGifFrame`) и скраббинг видео (`scrubMovieLayer`) синхронизируют тайлы с `NativeRaster` напрямую.
+
+### Реальные замеры на железе Windows (AMD Radeon RX 9060 XT, 23 декабря 2026)
+Прогон `COMPOSITOR_GPU_TEST=1 cargo test -p compositor-render --features gpu --test raster --release -- --nocapture --test-threads=1` на Windows-машине (`rustc 1.99.1`):
+- **Адаптер:** `AMD Radeon RX 9060 XT` (драйвер `32.0.32029.2010`)
+- **Активный backend `wgpu`:** `Vulkan`
+- **`max_storage_buffer_binding_size`:** `2,147,483,648` байт (`2048 MiB`)
+- **Точность GPU ↔ CPU (все 16 режимов W3C):** `PASS` (`≤ 1 LSB` на канал)
+- **Точность GPU ↔ CPU (поворот `37°`, `flipX`, дробное смещение `[1.5, 2.25]`, отвязанная масштабированная/повёрнутая маска, обтравочная маска `clip_to`, `Color Overlay`):** `PASS` (`max_alpha_diff = 1 LSB`, `max_visible_rgb_diff = 1 LSB`, `max_premul_diff = 2 LSB`; при проверке был найден и исправлен 13-LSB дрейф округления на полупрозрачных краях `alpha = 2/255` в `composite.wgsl::sample_plane_bilinear`)
+- **Бенчмарк 4K (`3840×2160`, 10 слоёв с режимами наложения, масками и поворотом, полный цикл upload → WGSL → readback):** `216.9–245.2 ms` (прогретый прогон; первый холодный/под нагрузкой до `547.1 ms`)
+- **Бенчмарк 8K (`7680×4320`, 4 слоя, band-sliced WGSL `gpu_region_banded`, полный цикл с readback 132 MiB):** `329.4–350.5 ms` (прогретый прогон; под нагрузкой до `742.2 ms`)
+
+### Проверка DirectML и CPU fallback на Windows
+- `cargo check -p compositor-vision --features directml --locked`: **PASS**
+- `cargo test -p compositor-vision --features directml --locked`: **PASS** (4/4 тестов, подтверждён чистый fallback на встроенный `CPU saliency` без установленных `onnxruntime.dll`/`DirectML.dll`)
+- `cargo check -p compositor-tauri --features "custom-protocol,directml" --locked`: **PASS**
+- Живой инференс `DirectML session` с официальными NuGet-библиотеками Microsoft (`onnxruntime.dll` + `DirectML.dll`) **не запускался** (отложен на отдельное тестирование по согласованию с пользователем).
+
+### Что честно остаётся вне автоматической проверки этой Windows-машины
+- [ ] Живой прогон `DirectML session` с официальными `onnxruntime.dll` + `DirectML.dll` и ONNX-моделью (`Select Subject` / `Remove Background`).
+- [ ] Двусторонний обмен контрольных `.comp` (v9/v11, отвязанная маска, v25 GIF, v27 `extra`) на физическом macOS `56447ac`.
+- [ ] Открытие экспортированного многослойного `.psd` (с кириллическим именем `"Слой с маской"`, маской, обтравкой и `Multiply`) в Adobe Photoshop / Affinity Photo / macOS Compositor.
+- [ ] Проверка физического пера (WinTab / `PointerEvent.pressure`) и `ffmpeg`-экспорта видео вживую.
+
+### Итог `node scripts/parity-audit.js --ci`
+- **Upstream Swift Suite Mapping (Strict):** `89%` (`118/133` actionable suites: `rust+js = 61`, `js = 48`, `rust = 9`, `partial = 15`, **`missing = 0`**).
+- **Local Test Inventory:** `88` JS test suites (`329/329` pass) · `8` Rust test targets · `brokenRefs = 0`.

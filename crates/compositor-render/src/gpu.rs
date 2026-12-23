@@ -4,7 +4,17 @@
 use std::sync::{Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
+#[derive(Debug, Clone)]
+pub struct GpuAdapterInfo {
+    pub name: String,
+    pub backend: String,
+    pub max_storage_buffer_binding_size: u32,
+    pub max_buffer_size: u64,
+    pub max_binding_bytes: u64,
+}
+
 struct Pipeline {
+    info: GpuAdapterInfo,
     device: wgpu::Device,
     queue: wgpu::Queue,
     compute: wgpu::ComputePipeline,
@@ -26,6 +36,7 @@ impl Pipeline {
                 ..Default::default()
             })
             .await?;
+        let adapter_meta = adapter.get_info();
         let limits = adapter.limits();
         let (device, queue) = adapter
             .request_device(
@@ -41,10 +52,17 @@ impl Pipeline {
             )
             .await
             .ok()?;
-        let max_binding_bytes = device
-            .limits()
+        let dev_limits = device.limits();
+        let max_binding_bytes = dev_limits
             .max_storage_buffer_binding_size
-            .min(device.limits().max_buffer_size as u32) as u64;
+            .min(dev_limits.max_buffer_size as u32) as u64;
+        let info = GpuAdapterInfo {
+            name: adapter_meta.name,
+            backend: format!("{:?}", adapter_meta.backend),
+            max_storage_buffer_binding_size: dev_limits.max_storage_buffer_binding_size,
+            max_buffer_size: dev_limits.max_buffer_size,
+            max_binding_bytes,
+        };
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::include_wgsl!("composite.wgsl"));
         let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -58,6 +76,7 @@ impl Pipeline {
             return None;
         }
         Some(Self {
+            info,
             device,
             queue,
             compute,
@@ -164,6 +183,10 @@ fn pipeline() -> Option<&'static Mutex<Pipeline>> {
     DEVICE
         .get_or_init(|| pollster::block_on(Pipeline::open()).map(Mutex::new))
         .as_ref()
+}
+
+pub fn adapter_info() -> Option<GpuAdapterInfo> {
+    pipeline()?.lock().ok().map(|p| p.info.clone())
 }
 
 pub(crate) fn max_binding_bytes() -> Option<u64> {

@@ -1164,8 +1164,12 @@ impl Snapshot {
         // directly in Rayon Rust with mask + opacity, and upper layers composite cleanly on top.
         let prepared = self.prepare_layers(scene);
         let mut frame = vec![0u8; rw as usize * rh as usize * 4];
+        #[cfg(feature = "gpu")]
         let mut used_gpu = false;
+        #[cfg(not(feature = "gpu"))]
+        let used_gpu = false;
         let mut seg_start = 0usize;
+        #[cfg(feature = "gpu")]
         let mut first_segment = true;
 
         for (idx, layer) in scene.iter().enumerate() {
@@ -1173,7 +1177,10 @@ impl Snapshot {
                 continue;
             };
             if seg_start < idx {
+                #[cfg(feature = "gpu")]
                 let mut segment_done_gpu = false;
+                #[cfg(not(feature = "gpu"))]
+                let segment_done_gpu = false;
                 #[cfg(feature = "gpu")]
                 if allow_gpu && first_segment {
                     if let Some(gpu_frame) =
@@ -1188,7 +1195,10 @@ impl Snapshot {
                     self.composite_cpu_layers(&mut frame, &prepared, seg_start..idx, rx, ry, rw);
                 }
             }
-            first_segment = false;
+            #[cfg(feature = "gpu")]
+            {
+                first_segment = false;
+            }
 
             let op_alpha = layer.opacity.clamp(0.0, 1.0);
             if op_alpha > 0.0 {

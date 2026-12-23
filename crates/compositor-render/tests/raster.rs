@@ -516,3 +516,298 @@ fn gpu_matches_cpu_for_all_blends() {
         );
     }
 }
+
+#[cfg(feature = "gpu")]
+#[test]
+fn gpu_matches_cpu_for_transforms_detached_mask_clipping_and_overlay() {
+    if std::env::var_os("COMPOSITOR_GPU_TEST").is_none() {
+        return;
+    }
+    let (w, h) = (64usize, 64usize);
+    let mut base = vec![0u8; w * h * 4];
+    let mut top = vec![0u8; w * h * 4];
+    let mut mask = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            base[i..i + 4].copy_from_slice(&[
+                ((x * 4) % 256) as u8,
+                ((y * 4) % 256) as u8,
+                160,
+                if x > 8 && x < 56 && y > 8 && y < 56 {
+                    255
+                } else {
+                    0
+                },
+            ]);
+            top[i..i + 4].copy_from_slice(&[40, 210, 230, 220]);
+            mask[i..i + 4].copy_from_slice(&[255, 255, 255, ((x + y) * 2).min(255) as u8]);
+        }
+    }
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&base);
+    raw.extend_from_slice(&top);
+    raw.extend_from_slice(&mask);
+
+    let mut t = Timeline::default();
+    t.commit(
+        Revision {
+            id: 1,
+            width: w as u32,
+            height: h as u32,
+            planes: vec![
+                Plane {
+                    width: w as u32,
+                    height: h as u32,
+                    tiles: vec![1],
+                },
+                Plane {
+                    width: w as u32,
+                    height: h as u32,
+                    tiles: vec![2],
+                },
+                Plane {
+                    width: w as u32,
+                    height: h as u32,
+                    tiles: vec![3],
+                },
+            ],
+            scene: Some(vec![
+                Layer {
+                    pixels: 0,
+                    mask: Some(2),
+                    offset: [1.5, 2.25],
+                    mask_offset: [3.5, 1.25],
+                    opacity: 0.9,
+                    mode: 0,
+                    rotation_deg: 37.0,
+                    flip_x: true,
+                    flip_y: false,
+                    mask_size: Some([48.0, 52.0]),
+                    mask_rotation_deg: 21.0,
+                    mask_flip_x: false,
+                    mask_flip_y: true,
+                    ..Layer::default()
+                },
+                Layer {
+                    pixels: 1,
+                    offset: [0.0, 0.0],
+                    opacity: 0.85,
+                    mode: 14, // Color blend mode
+                    clip_to: Some(0),
+                    color_overlay: Some([0.9, 0.2, 0.4, 0.4]),
+                    ..Layer::default()
+                },
+            ]),
+            retain: vec![],
+            uploads: vec![(1, base.len()), (2, top.len()), (3, mask.len())],
+        },
+        &raw,
+    )
+    .unwrap();
+
+    let snap = t.get(1).unwrap();
+    let (gpu_out, used_gpu) = snap.composite(true).unwrap();
+    assert!(
+        used_gpu,
+        "Expected GPU execution for transform/mask/clip test"
+    );
+    let (cpu_out, _) = snap.composite(false).unwrap();
+    let mut max_alpha_diff = 0u8;
+    let mut max_premul_diff = 0u8;
+    let mut max_opaque_rgb_diff = 0u8;
+    for (g, c) in gpu_out
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cpu_out.as_chunks::<4>().0.iter())
+    {
+        max_alpha_diff = max_alpha_diff.max(g[3].abs_diff(c[3]));
+        for ch in 0..3 {
+            let gp = ((u16::from(g[ch]) * u16::from(g[3]) + 127) / 255) as u8;
+            let cp = ((u16::from(c[ch]) * u16::from(c[3]) + 127) / 255) as u8;
+            max_premul_diff = max_premul_diff.max(gp.abs_diff(cp));
+            if g[3] >= 16 && c[3] >= 16 {
+                max_opaque_rgb_diff = max_opaque_rgb_diff.max(g[ch].abs_diff(c[ch]));
+            }
+        }
+    }
+    println!(
+        "GPU vs CPU transforms+detached_mask+clip+overlay: max_alpha_diff={max_alpha_diff} LSB, max_premul_diff={max_premul_diff} LSB, max_visible_rgb_diff={max_opaque_rgb_diff} LSB"
+    );
+    assert!(
+        max_alpha_diff <= 1 && max_premul_diff <= 2 && max_opaque_rgb_diff <= 1,
+        "GPU vs CPU transform/mask/clip/overlay diverged: alpha={max_alpha_diff}, premul={max_premul_diff}, visible_rgb={max_opaque_rgb_diff}"
+    );
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn gpu_benchmarks_4k_and_8k_banded_compositing() {
+    if std::env::var_os("COMPOSITOR_GPU_TEST").is_none() {
+        return;
+    }
+    let info = compositor_render::gpu::adapter_info().expect("GPU adapter must be available");
+    println!(
+        "GPU Adapter: {} | Backend: {} | max_storage_buffer_binding_size: {} bytes ({} MiB) | max_buffer_size: {} MiB",
+        info.name,
+        info.backend,
+        info.max_storage_buffer_binding_size,
+        info.max_storage_buffer_binding_size / (1024 * 1024),
+        info.max_buffer_size / (1024 * 1024)
+    );
+
+    // Helper to build a tiled plane reusing a single tile per unique tile shape for fast setup.
+    let make_tiled_plane = |w: u32,
+                            h: u32,
+                            base_tid: u64,
+                            fill: [u8; 4],
+                            uploads: &mut Vec<(u64, usize)>,
+                            raw: &mut Vec<u8>|
+     -> Plane {
+        let cols = (w as usize).div_ceil(TILE_SIZE);
+        let rows = (h as usize).div_ceil(TILE_SIZE);
+        let mut tiles = Vec::with_capacity(cols * rows);
+        let mut by_dims: std::collections::HashMap<(usize, usize), u64> =
+            std::collections::HashMap::new();
+        let mut next_id = base_tid;
+        for ty in 0..rows {
+            let th = (h as usize - ty * TILE_SIZE).min(TILE_SIZE);
+            for tx in 0..cols {
+                let tw = (w as usize - tx * TILE_SIZE).min(TILE_SIZE);
+                let tid = *by_dims.entry((tw, th)).or_insert_with(|| {
+                    let id = next_id;
+                    next_id += 1;
+                    let len = tw * th * 4;
+                    uploads.push((id, len));
+                    for _ in 0..(tw * th) {
+                        raw.extend_from_slice(&fill);
+                    }
+                    id
+                });
+                tiles.push(tid);
+            }
+        }
+        Plane {
+            width: w,
+            height: h,
+            tiles,
+        }
+    };
+
+    // 1. 4K (3840x2160), 10 layers (varied blend modes + mask + rotation)
+    {
+        let (w, h) = (3840u32, 2160u32);
+        let mut uploads = Vec::new();
+        let mut raw = Vec::new();
+        let mut planes = Vec::new();
+        let mut scene = Vec::new();
+        let mask_plane = make_tiled_plane(w, h, 1000, [255, 255, 255, 200], &mut uploads, &mut raw);
+        let mask_idx = planes.len();
+        planes.push(mask_plane);
+
+        for i in 0..10usize {
+            let p = make_tiled_plane(
+                w,
+                h,
+                2000 + (i as u64) * 16,
+                [
+                    ((i * 29 + 40) % 256) as u8,
+                    ((i * 53 + 80) % 256) as u8,
+                    ((i * 71 + 120) % 256) as u8,
+                    200,
+                ],
+                &mut uploads,
+                &mut raw,
+            );
+            let p_idx = planes.len();
+            planes.push(p);
+            scene.push(Layer {
+                pixels: p_idx,
+                mask: if i % 2 == 1 { Some(mask_idx) } else { None },
+                opacity: 0.75,
+                mode: i % 16,
+                rotation_deg: if i == 9 { 12.5 } else { 0.0 },
+                ..Layer::default()
+            });
+        }
+        let mut t = Timeline::default();
+        t.commit(
+            Revision {
+                id: 1,
+                width: w,
+                height: h,
+                planes,
+                scene: Some(scene),
+                retain: vec![],
+                uploads,
+            },
+            &raw,
+        )
+        .unwrap();
+        let snap = t.get(1).unwrap();
+        // Warmup + timed pass
+        let (_, warm_gpu) = snap.composite(true).unwrap();
+        assert!(warm_gpu, "4K 10-layer scene must execute on GPU");
+        let t0 = std::time::Instant::now();
+        let (out, gpu) = snap.composite(true).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(gpu);
+        assert_eq!(out.len(), (w as usize) * (h as usize) * 4);
+        println!("Benchmark 4K (3840x2160, 10 layers, GPU): {elapsed_ms:.2} ms");
+    }
+
+    // 2. 8K (7680x4320), 4 layers (exercises gpu_region_banded band-slicing!)
+    {
+        let (w, h) = (7680u32, 4320u32);
+        let mut uploads = Vec::new();
+        let mut raw = Vec::new();
+        let mut planes = Vec::new();
+        let mut scene = Vec::new();
+        for i in 0..4usize {
+            let p = make_tiled_plane(
+                w,
+                h,
+                5000 + (i as u64) * 16,
+                [
+                    ((i * 60 + 30) % 256) as u8,
+                    ((i * 45 + 90) % 256) as u8,
+                    ((i * 80 + 50) % 256) as u8,
+                    220,
+                ],
+                &mut uploads,
+                &mut raw,
+            );
+            let p_idx = planes.len();
+            planes.push(p);
+            scene.push(Layer {
+                pixels: p_idx,
+                opacity: 0.8,
+                mode: i,
+                ..Layer::default()
+            });
+        }
+        let mut t = Timeline::default();
+        t.commit(
+            Revision {
+                id: 1,
+                width: w,
+                height: h,
+                planes,
+                scene: Some(scene),
+                retain: vec![],
+                uploads,
+            },
+            &raw,
+        )
+        .unwrap();
+        let snap = t.get(1).unwrap();
+        let t0 = std::time::Instant::now();
+        let (out, gpu) = snap.composite(true).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(gpu, "8K 4-layer scene must execute via GPU band-slicing");
+        assert_eq!(out.len(), (w as usize) * (h as usize) * 4);
+        assert!(out[3] > 0);
+        println!("Benchmark 8K (7680x4320, 4 layers, banded GPU): {elapsed_ms:.2} ms");
+    }
+}

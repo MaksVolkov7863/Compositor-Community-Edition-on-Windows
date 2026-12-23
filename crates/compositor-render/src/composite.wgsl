@@ -121,7 +121,7 @@ fn sample_plane_bilinear(offset: u32, w: u32, h: u32, u: f32, v: f32) -> vec4<f3
     if p.a <= 1e-6 {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(p.a, 0.0, 1.0));
+    return unpack4x8unorm(pack4x8unorm(vec4<f32>(clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(p.a, 0.0, 1.0))));
 }
 
 fn transform_to_local(

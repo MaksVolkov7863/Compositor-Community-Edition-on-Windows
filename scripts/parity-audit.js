@@ -284,8 +284,7 @@ function main() {
     };
 
     const pendingHardwareAndOsGates = [
-        'Windows DX12 / Vulkan wgpu execution & RX 9060 XT benchmark (COMPOSITOR_GPU_TEST=1)',
-        'Windows DirectML ONNX runtime execution with staged onnxruntime.dll & DirectML.dll',
+        'Windows DirectML ONNX runtime live inference with official Microsoft onnxruntime.dll & DirectML.dll (build + CPU fallback verified)',
         'Real macOS 56447ac <-> Windows .comp v9/v11/v25/v27 two-way project exchange',
         'Real Photoshop / Affinity multi-layer exported .psd open check',
         'Physical Windows stylus pressure (WinTab/PointerEvent) & ffmpeg movie runtime check'
