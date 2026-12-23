@@ -1,0 +1,30 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const Engine = require('../src/engine');
+
+test('undo shares unchanged tiles and restores edge pixels and masks independently', () => {
+    const e = Engine.createHeadless(259, 8);
+    const l = e.addLayer('pixels');
+    e.addMaskToLayer(l);
+    e.recordHistory('mask');
+    const before = e.history.at(-1).layers.at(-1);
+    l.ctx.fillStyle = '#ff0000';
+    l.ctx.fillRect(258, 3, 1, 1);
+    l.maskCtx.clearRect(0, 0, 1, 1);
+    e.recordHistory('paint');
+    const after = e.history.at(-1).layers.at(-1);
+    assert.equal(before.tiles[0], after.tiles[0]);
+    assert.notEqual(before.tiles[1], after.tiles[1]);
+    assert.equal(before.maskTiles[1], after.maskTiles[1]);
+    assert.notEqual(before.maskTiles[0], after.maskTiles[0]);
+    const alpha = () => e.getActiveLayer().ctx.getImageData(258, 3, 1, 1).data[3];
+    e.undo();
+    assert.equal(alpha(), 0);
+    assert.equal(e.getActiveLayer().maskCtx.getImageData(0, 0, 1, 1).data[3], 255);
+    e.redo();
+    assert.equal(alpha(), 255);
+    e.getActiveLayer().ctx.clearRect(258, 3, 1, 1);
+    e.undo();
+    e.redo();
+    assert.equal(alpha(), 255);
+});

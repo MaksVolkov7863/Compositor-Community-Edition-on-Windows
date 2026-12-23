@@ -63,6 +63,38 @@ function cloneHistoryValue(value) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cloneHistoryValue(v)]));
 }
 
+// Retain immutable 256px tiles across revisions. Compare actual pixels because
+// external tools can write directly to a canvas without reporting dirty bounds.
+function snapshotTiles(canvas, previous) {
+    if (!canvas) return [];
+    const ctx = canvas.getContext('2d');
+    const tiles = [];
+    for (let y = 0; y < canvas.height; y += 256) {
+        for (let x = 0; x < canvas.width; x += 256) {
+            const image = ctx.getImageData(x, y, Math.min(256, canvas.width - x), Math.min(256, canvas.height - y));
+            const old = previous?.[tiles.length];
+            if (old && old.x === x && old.y === y &&
+                old.image.width === image.width && old.image.height === image.height) {
+                const a = new Uint32Array(image.data.buffer, image.data.byteOffset, image.data.length / 4);
+                const b = new Uint32Array(old.image.data.buffer, old.image.data.byteOffset, a.length);
+                let i = 0;
+                while (i < a.length && a[i] === b[i]) i++;
+                if (i === a.length) {
+                    tiles.push(old);
+                    continue;
+                }
+            }
+            tiles.push({ x, y, image });
+        }
+    }
+    return tiles;
+}
+
+function restoreTiles(canvas, tiles) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    for (const tile of tiles) ctx.putImageData(tile.image, tile.x, tile.y);
+}
+
 class CompositorEngine {
     constructor(canvasElement, overlayElement) {
         this.canvas = canvasElement;
@@ -2312,26 +2344,14 @@ class CompositorEngine {
         // Discard future redos
         this.history = this.history.slice(0, this.historyIndex + 1);
 
-        // Snapshot layers
+        const previous = new Map(this.history[this.historyIndex]?.layers.map(l => [l.id, l]));
         const snapshot = {
             name,
             activeLayerId: this.activeLayerId,
             width: this.width,
             height: this.height,
             layers: this.layers.map(l => {
-                const copyCanvas = this.createCanvas(l.width, l.height);
-                copyCanvas.width = l.width;
-                copyCanvas.height = l.height;
-                if (l.canvas) copyCanvas.getContext('2d').drawImage(l.canvas, 0, 0);
-
-                let maskCopy = null;
-                if (l.hasMask && l.maskCanvas) {
-                    maskCopy = this.createCanvas(l.width, l.height);
-                    maskCopy.width = l.width;
-                    maskCopy.height = l.height;
-                    maskCopy.getContext('2d').drawImage(l.maskCanvas, 0, 0);
-                }
-
+                const prior = previous.get(l.id);
                 return {
                     isGroup: l.isGroup, parentId: l.parentId, collapsed: l.collapsed,
                     adjustment: cloneHistoryValue(l.adjustment), shape: cloneHistoryValue(l.shape),
@@ -2349,11 +2369,9 @@ class CompositorEngine {
                     rotation: l.rotation,
                     flipX: l.flipX,
                     flipY: l.flipY,
-                    canvas: copyCanvas,
-                    ctx: copyCanvas.getContext('2d', { willReadFrequently: true }),
+                    tiles: snapshotTiles(l.canvas, prior?.tiles),
                     hasMask: l.hasMask,
-                    maskCanvas: maskCopy,
-                    maskCtx: maskCopy ? maskCopy.getContext('2d', { willReadFrequently: true }) : null,
+                    maskTiles: l.hasMask ? snapshotTiles(l.maskCanvas, prior?.maskTiles) : [],
                     maskEnabled: l.maskEnabled,
                     maskLinked: l.maskLinked !== false,
                     maskPlacement: cloneHistoryValue(l.maskPlacement),
@@ -2367,14 +2385,30 @@ class CompositorEngine {
         };
 
         snapshot.guides = cloneHistoryValue(this.guides);
-        snapshot.bytes = snapshot.layers.reduce((n, l) => n + l.width * l.height * 4 *
-            (1 + Number(!!l.maskCanvas) + (l.gif?.frames?.length || 0)), 0);
         this.history.push(snapshot);
-        let bytes = this.history.reduce((total, item) => total + (item.bytes || 0), 0);
-        while (bytes > 512 * 1024 * 1024 && this.history.length > 2) {
-            bytes -= this.history.shift().bytes || 0;
+        // Count each shared tile once, assigning it to the newest retaining revision.
+        const seen = new Set();
+        let bytes = 0;
+        for (let i = this.history.length - 1; i >= 0; i--) {
+            const item = this.history[i];
+            item.bytes = 0;
+            for (const layer of item.layers) {
+                for (const tiles of [layer.tiles, layer.maskTiles]) {
+                    for (const tile of tiles) {
+                        if (seen.has(tile)) continue;
+                        seen.add(tile);
+                        item.bytes += tile.image.data.byteLength;
+                    }
+                }
+                for (const frame of layer.gif?.frames || []) item.bytes += frame.rgba?.byteLength || 0;
+            }
+            bytes += item.bytes;
+            if ((bytes > 512 * 1024 * 1024 || this.history.length - i > this.maxHistory)
+                && this.history.length - i > 2) {
+                this.history.splice(0, i + 1);
+                break;
+            }
         }
-        if (this.history.length > this.maxHistory) this.history.shift();
         this.historyIndex = this.history.length - 1;
 
         if (this.onHistoryChange) this.onHistoryChange(this.history, this.historyIndex);
@@ -2407,18 +2441,19 @@ class CompositorEngine {
             this.overlay.width = this.width;
             this.overlay.height = this.height;
         }
-        this.layers = snapshot.layers.map(l => {
+        this.maskMoveTarget = null;
+        this.layers = snapshot.layers.map(({ tiles, maskTiles, ...l }) => {
             const canvas = this.createCanvas(l.width, l.height);
             canvas.width = l.width;
             canvas.height = l.height;
-            canvas.getContext('2d').drawImage(l.canvas, 0, 0);
+            restoreTiles(canvas, tiles);
 
             let maskCanvas = null;
-            if (l.hasMask && l.maskCanvas) {
+            if (l.hasMask && maskTiles.length) {
                 maskCanvas = this.createCanvas(l.width, l.height);
                 maskCanvas.width = l.width;
                 maskCanvas.height = l.height;
-                maskCanvas.getContext('2d').drawImage(l.maskCanvas, 0, 0);
+                restoreTiles(maskCanvas, maskTiles);
             }
 
             return {
