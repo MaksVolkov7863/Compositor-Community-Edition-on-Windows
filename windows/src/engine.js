@@ -367,6 +367,359 @@ class CompositorEngine {
         return group;
     }
 
+    setSelectedLayers(layerIds = []) {
+        const valid = new Set(this.layers.map(l => l.id));
+        this.selectedLayerIds = new Set(layerIds.filter(id => valid.has(id)));
+        if (this.selectedLayerIds.size > 0 && !this.selectedLayerIds.has(this.activeLayerId)) {
+            this.activeLayerId = [...this.selectedLayerIds][this.selectedLayerIds.size - 1];
+        }
+    }
+
+    groupSelectedLayers(layerIds = null, name = 'Group') {
+        const candidateIds = Array.isArray(layerIds) && layerIds.length
+            ? layerIds
+            : (this.selectedLayerIds && this.selectedLayerIds.size > 0
+                ? [...this.selectedLayerIds]
+                : (this.activeLayerId ? [this.activeLayerId] : []));
+        const targets = this.layers.filter(l => candidateIds.includes(l.id));
+        if (!targets.length) {
+            return this.addGroup(name);
+        }
+
+        const topTarget = targets[targets.length - 1];
+        const insertAt = this.layers.findIndex(l => l.id === topTarget.id) + 1;
+        const sharedParent = topTarget.parentId || null;
+
+        const group = this.createLayer(name, this.width, this.height);
+        group.isGroup = true;
+        group.collapsed = false;
+        group.parentId = sharedParent;
+
+        this.layers.splice(insertAt, 0, group);
+        for (const layer of targets) {
+            if (layer.id === group.id) continue;
+            // Prevent cycles: ensure group is not a descendant of layer
+            let cur = group;
+            let createsCycle = false;
+            while (cur && cur.parentId) {
+                if (cur.parentId === layer.id) { createsCycle = true; break; }
+                cur = this.layers.find(l => l.id === cur.parentId);
+            }
+            if (!createsCycle) {
+                layer.parentId = group.id;
+            }
+        }
+        this.activeLayerId = group.id;
+        this.selectedLayerIds = new Set([group.id]);
+        this.recordHistory('Group Layers');
+        this.render();
+        this.notifyUI();
+        return group;
+    }
+
+    ungroupLayers(groupId = null) {
+        const target = groupId
+            ? this.layers.find(l => l.id === groupId)
+            : this.getActiveLayer();
+        if (!target || !target.isGroup) return false;
+        const parentOfGroup = target.parentId || null;
+        let lastChildId = null;
+        for (const layer of this.layers) {
+            if (layer.parentId === target.id) {
+                layer.parentId = parentOfGroup;
+                lastChildId = layer.id;
+            }
+        }
+        const idx = this.layers.findIndex(l => l.id === target.id);
+        if (idx !== -1) this.layers.splice(idx, 1);
+        this.activeLayerId = lastChildId || this.layers[Math.max(0, Math.min(idx, this.layers.length - 1))]?.id || null;
+        this.selectedLayerIds = this.activeLayerId ? new Set([this.activeLayerId]) : new Set();
+        this.recordHistory('Ungroup Layers');
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
+    moveActiveLayerStep(delta) {
+        const idx = this.layers.findIndex(l => l.id === this.activeLayerId);
+        if (idx === -1) return false;
+        const next = Math.max(0, Math.min(this.layers.length - 1, idx + (delta > 0 ? 1 : -1)));
+        if (next === idx) return false;
+        this.moveLayer(idx, next);
+        return true;
+    }
+
+    alignLayers(alignment, layerIds = null) {
+        const ids = Array.isArray(layerIds) && layerIds.length
+            ? layerIds
+            : (this.selectedLayerIds && this.selectedLayerIds.size > 0
+                ? [...this.selectedLayerIds]
+                : (this.activeLayerId ? [this.activeLayerId] : []));
+        const targets = this.layers.filter(l => ids.includes(l.id) && !l.isGroup);
+        if (!targets.length) return false;
+
+        let ref;
+        if (this.selection?.bounds) {
+            ref = this.selection.bounds;
+        } else if (targets.length === 1) {
+            ref = { x: 0, y: 0, width: this.width, height: this.height };
+        } else {
+            const minX = Math.min(...targets.map(l => l.x));
+            const minY = Math.min(...targets.map(l => l.y));
+            const maxX = Math.max(...targets.map(l => l.x + l.width));
+            const maxY = Math.max(...targets.map(l => l.y + l.height));
+            ref = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        }
+
+        for (const l of targets) {
+            let nx = l.x, ny = l.y;
+            if (alignment === 'left') nx = ref.x;
+            else if (alignment === 'center') nx = Math.round(ref.x + (ref.width - l.width) / 2);
+            else if (alignment === 'right') nx = ref.x + ref.width - l.width;
+            else if (alignment === 'top') ny = ref.y;
+            else if (alignment === 'middle') ny = Math.round(ref.y + (ref.height - l.height) / 2);
+            else if (alignment === 'bottom') ny = ref.y + ref.height - l.height;
+            const dx = nx - l.x, dy = ny - l.y;
+            if (dx !== 0 || dy !== 0) {
+                if (l.maskLinked !== false && l.maskPlacement) this.shiftMask(l, dx, dy);
+                l.x = nx;
+                l.y = ny;
+            }
+        }
+        this.recordHistory(`Align Layers (${alignment})`);
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
+    distributeLayers(axis = 'horizontal', layerIds = null) {
+        const ids = Array.isArray(layerIds) && layerIds.length
+            ? layerIds
+            : (this.selectedLayerIds && this.selectedLayerIds.size > 0 ? [...this.selectedLayerIds] : []);
+        const targets = this.layers.filter(l => ids.includes(l.id) && !l.isGroup);
+        if (targets.length < 3) return false;
+
+        if (axis === 'horizontal') {
+            targets.sort((a, b) => (a.x + a.width / 2) - (b.x + b.width / 2));
+            const first = targets[0].x + targets[0].width / 2;
+            const last = targets[targets.length - 1].x + targets[targets.length - 1].width / 2;
+            const step = (last - first) / (targets.length - 1);
+            for (let i = 1; i < targets.length - 1; i++) {
+                const targetCenter = first + step * i;
+                const nx = Math.round(targetCenter - targets[i].width / 2);
+                const dx = nx - targets[i].x;
+                if (targets[i].maskLinked !== false && targets[i].maskPlacement) this.shiftMask(targets[i], dx, 0);
+                targets[i].x = nx;
+            }
+        } else {
+            targets.sort((a, b) => (a.y + a.height / 2) - (b.y + b.height / 2));
+            const first = targets[0].y + targets[0].height / 2;
+            const last = targets[targets.length - 1].y + targets[targets.length - 1].height / 2;
+            const step = (last - first) / (targets.length - 1);
+            for (let i = 1; i < targets.length - 1; i++) {
+                const targetCenter = first + step * i;
+                const ny = Math.round(targetCenter - targets[i].height / 2);
+                const dy = ny - targets[i].y;
+                if (targets[i].maskLinked !== false && targets[i].maskPlacement) this.shiftMask(targets[i], 0, dy);
+                targets[i].y = ny;
+            }
+        }
+        this.recordHistory(`Distribute Layers (${axis})`);
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
+    deleteSelectionOrLayer() {
+        const layer = this.getActiveLayer();
+        if (this.selection && layer && !layer.isGroup && layer.ctx) {
+            const mask = this._activeMaskForLayer(layer);
+            if (mask) {
+                const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+                const d = img.data;
+                let changed = false;
+                for (let i = 0; i < mask.length; i++) {
+                    const m = mask[i];
+                    if (m === 0) continue;
+                    const p = i * 4;
+                    if (d[p + 3] === 0) continue;
+                    const remain = 1 - m / 255;
+                    d[p + 3] = Math.round(d[p + 3] * remain);
+                    if (d[p + 3] === 0) {
+                        d[p] = 0; d[p + 1] = 0; d[p + 2] = 0;
+                    }
+                    changed = true;
+                }
+                if (changed) {
+                    layer.ctx.putImageData(img, 0, 0);
+                    this.recordHistory('Clear Selection');
+                    this.render();
+                    this.notifyUI();
+                }
+                return 'selection';
+            }
+        }
+        this.deleteActiveLayer();
+        return 'layer';
+    }
+
+    layerViaCopy() {
+        const active = this.getActiveLayer();
+        if (!active) return null;
+        if (!this.selection || active.isGroup || !active.ctx) {
+            return this.duplicateLayer();
+        }
+        const mask = this._activeMaskForLayer(active);
+        if (!mask) return this.duplicateLayer();
+
+        const bounds = maskBounds(mask, active.width, active.height, 1);
+        if (!bounds) {
+            this.notifyStatus('Selection does not overlap active layer pixels.');
+            return null;
+        }
+        const src = active.ctx.getImageData(0, 0, active.width, active.height).data;
+        const copyLayer = this.createLayer(`${active.name} via Copy`, bounds.width, bounds.height);
+        copyLayer.x = active.x + bounds.x;
+        copyLayer.y = active.y + bounds.y;
+        copyLayer.opacity = active.opacity;
+        copyLayer.blendMode = active.blendMode;
+        const dstImg = copyLayer.ctx.createImageData(bounds.width, bounds.height);
+        const dst = dstImg.data;
+        for (let y = 0; y < bounds.height; y++) {
+            for (let x = 0; x < bounds.width; x++) {
+                const sx = bounds.x + x;
+                const sy = bounds.y + y;
+                const m = mask[sy * active.width + sx];
+                if (m === 0) continue;
+                const si = (sy * active.width + sx) * 4;
+                const di = (y * bounds.width + x) * 4;
+                dst[di] = src[si];
+                dst[di + 1] = src[si + 1];
+                dst[di + 2] = src[si + 2];
+                dst[di + 3] = Math.round(src[si + 3] * (m / 255));
+            }
+        }
+        copyLayer.ctx.putImageData(dstImg, 0, 0);
+        const idx = this.layers.findIndex(l => l.id === active.id);
+        this.layers.splice(idx + 1, 0, copyLayer);
+        this.activeLayerId = copyLayer.id;
+        this.recordHistory('Layer via Copy');
+        this.render();
+        this.notifyUI();
+        return copyLayer;
+    }
+
+    rotateCanvas90(clockwise = true) {
+        const oldW = this.width;
+        const oldH = this.height;
+        const newW = oldH;
+        const newH = oldW;
+
+        const rotateSurface = (srcCanvas) => {
+            const w = srcCanvas.width;
+            const h = srcCanvas.height;
+            const srcData = srcCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+            const dstCanvas = this.createCanvas(h, w);
+            const dstCtx = dstCanvas.getContext('2d');
+            const dstImg = dstCtx.createImageData(h, w);
+            const dst = dstImg.data;
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const nx = clockwise ? (h - 1 - y) : y;
+                    const ny = clockwise ? x : (w - 1 - x);
+                    const si = (y * w + x) * 4;
+                    const di = (ny * h + nx) * 4;
+                    dst[di] = srcData[si];
+                    dst[di + 1] = srcData[si + 1];
+                    dst[di + 2] = srcData[si + 2];
+                    dst[di + 3] = srcData[si + 3];
+                }
+            }
+            dstCtx.putImageData(dstImg, 0, 0);
+            return { canvas: dstCanvas, ctx: dstCtx };
+        };
+
+        const mapRect = (x, y, w, h) => clockwise
+            ? { x: oldH - (y + h), y: x, width: h, height: w }
+            : { x: y, y: oldW - (x + w), width: h, height: w };
+
+        for (const layer of this.layers) {
+            if (layer.isGroup) continue;
+            const mapped = mapRect(layer.x, layer.y, layer.width, layer.height);
+            if (layer.canvas) {
+                const rot = rotateSurface(layer.canvas);
+                layer.canvas = rot.canvas;
+                layer.ctx = rot.ctx;
+            }
+            if (layer.hasMask && layer.maskCanvas) {
+                const rotMask = rotateSurface(layer.maskCanvas);
+                layer.maskCanvas = rotMask.canvas;
+                layer.maskCtx = rotMask.ctx;
+                if (layer.maskPlacement) {
+                    const mp = layer.maskPlacement;
+                    const mx = mp.origin?.[0] ?? mp.x ?? layer.x;
+                    const my = mp.origin?.[1] ?? mp.y ?? layer.y;
+                    const mw = mp.size?.[0] ?? mp.width ?? layer.width;
+                    const mh = mp.size?.[1] ?? mp.height ?? layer.height;
+                    const rm = mapRect(mx, my, mw, mh);
+                    layer.maskPlacement = {
+                        ...mp,
+                        origin: [rm.x, rm.y],
+                        size: [rm.width, rm.height],
+                        x: rm.x,
+                        y: rm.y,
+                        width: rm.width,
+                        height: rm.height
+                    };
+                }
+            }
+            layer.x = mapped.x;
+            layer.y = mapped.y;
+            layer.width = mapped.width;
+            layer.height = mapped.height;
+        }
+
+        // Rotate guides
+        if (this.guides) {
+            const oldHGuides = this.guides.horizontal || [];
+            const oldVGuides = this.guides.vertical || [];
+            if (clockwise) {
+                this.guides = {
+                    horizontal: oldVGuides.slice(),
+                    vertical: oldHGuides.map(y => oldH - y)
+                };
+            } else {
+                this.guides = {
+                    horizontal: oldVGuides.map(x => oldW - x),
+                    vertical: oldHGuides.slice()
+                };
+            }
+        }
+
+        // Rotate active selection mask
+        const prevMask = this.selection ? this.selectionMask() : null;
+        this.width = newW;
+        this.height = newH;
+        if (this.canvas) { this.canvas.width = newW; this.canvas.height = newH; }
+        if (this.overlay) { this.overlay.width = newW; this.overlay.height = newH; }
+        if (prevMask && prevMask.length === oldW * oldH) {
+            const rotMask = new Uint8Array(newW * newH);
+            for (let y = 0; y < oldH; y++) {
+                for (let x = 0; x < oldW; x++) {
+                    const nx = clockwise ? (oldH - 1 - y) : y;
+                    const ny = clockwise ? x : (oldW - 1 - x);
+                    rotMask[ny * newW + nx] = prevMask[y * oldW + x];
+                }
+            }
+            this.setMaskSelection(rotMask, this.selection.type);
+        }
+
+        this.recordHistory(clockwise ? 'Rotate Canvas 90° CW' : 'Rotate Canvas 90° CCW');
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
     toggleGroupExpansion(groupId) {
         const group = this.layers.find(l => l.id === groupId);
         if (group && group.isGroup) {
@@ -452,37 +805,44 @@ class CompositorEngine {
         if (idx <= 0) return; // Cannot merge bottom layer down
         const upper = this.layers[idx];
         const lower = this.layers[idx - 1];
+        if (upper.isGroup || lower.isGroup) return;
 
         const tempCanvas = this.createCanvas(this.width, this.height);
         tempCanvas.width = this.width;
         tempCanvas.height = this.height;
         const tempCtx = tempCanvas.getContext('2d');
 
-        // Draw lower
+        // Draw lower (mask baked once via maskedSurface)
         tempCtx.save();
         tempCtx.globalAlpha = lower.opacity;
         tempCtx.globalCompositeOperation = this.mapBlendMode(lower.blendMode);
         tempCtx.drawImage(this.maskedSurface(lower), lower.x, lower.y);
         tempCtx.restore();
 
-        // Draw upper
+        // Draw upper (mask baked once via maskedSurface)
         tempCtx.save();
         tempCtx.globalAlpha = upper.opacity;
         tempCtx.globalCompositeOperation = this.mapBlendMode(upper.blendMode);
         tempCtx.drawImage(this.maskedSurface(upper), upper.x, upper.y);
         tempCtx.restore();
 
-        // Replace lower with merged
-        // Both masks have already been baked into the merged pixels.
+        // Replace lower with merged; clear lower mask so it is never applied a second time.
         lower.hasMask = false;
         lower.maskCanvas = lower.maskCtx = lower.maskPlacement = null;
         lower.maskLinked = true;
+        lower.opacity = 1.0;
+        lower.blendMode = 'Normal';
         lower.canvas = tempCanvas;
         lower.ctx = tempCtx;
         lower.x = 0;
         lower.y = 0;
         lower.width = this.width;
         lower.height = this.height;
+
+        // Re-point any layers that were clipped to upper onto the merged lower layer
+        for (const l of this.layers) {
+            if (l.maskSourceId === upper.id) l.maskSourceId = lower.id;
+        }
 
         this.layers.splice(idx, 1);
         this.activeLayerId = lower.id;

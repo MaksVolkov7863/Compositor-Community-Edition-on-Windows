@@ -2268,6 +2268,12 @@ fn build_app_menu(
             &PredefinedMenuItem::separator(app)?,
             &item("flip-canvas-h", "Flip Canvas Horizontal", None)?,
             &item("flip-canvas-v", "Flip Canvas Vertical", None)?,
+            &item("rotate-canvas-cw", "Rotate Canvas 90° Clockwise", None)?,
+            &item(
+                "rotate-canvas-ccw",
+                "Rotate Canvas 90° Counter-Clockwise",
+                None,
+            )?,
         ],
     )?;
 
@@ -2278,7 +2284,11 @@ fn build_app_menu(
         &[
             &item("new-layer", "New Blank Layer", Some("CmdOrCtrl+Shift+N"))?,
             &item("new-filter-layer", "New Filter Layer…", None)?,
-            &item("duplicate-layer", "Duplicate Layer", Some("CmdOrCtrl+J"))?,
+            &item(
+                "duplicate-layer",
+                "Duplicate Layer / Via Copy",
+                Some("CmdOrCtrl+J"),
+            )?,
             &item("delete-layer", "Delete Layer", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item(
@@ -2289,6 +2299,24 @@ fn build_app_menu(
             &item("add-layer-mask", "Add Layer Mask", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("group-layers", "Group Layers", Some("CmdOrCtrl+G"))?,
+            &item(
+                "ungroup-layers",
+                "Ungroup Layers",
+                Some("CmdOrCtrl+Shift+G"),
+            )?,
+            &item("extract-from-group", "Extract From Group", None)?,
+            &item("layer-bring-forward", "Bring Forward", Some("CmdOrCtrl+]"))?,
+            &item("layer-send-backward", "Send Backward", Some("CmdOrCtrl+["))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("align-left", "Align Left Edges", None)?,
+            &item("align-center", "Align Horizontal Centers", None)?,
+            &item("align-right", "Align Right Edges", None)?,
+            &item("align-top", "Align Top Edges", None)?,
+            &item("align-middle", "Align Vertical Centers", None)?,
+            &item("align-bottom", "Align Bottom Edges", None)?,
+            &item("distribute-horizontal", "Distribute Horizontally", None)?,
+            &item("distribute-vertical", "Distribute Vertically", None)?,
+            &PredefinedMenuItem::separator(app)?,
             &item("merge-layers", "Merge Layers", Some("CmdOrCtrl+E"))?,
             &item("flatten-image", "Flatten Image", None)?,
             &PredefinedMenuItem::separator(app)?,

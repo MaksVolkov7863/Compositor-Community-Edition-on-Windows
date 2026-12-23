@@ -67,14 +67,31 @@
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('flip-canvas-h')">Flip Canvas Horizontal</div>
                         <div class="dropdown-item" onclick="triggerAction('flip-canvas-v')">Flip Canvas Vertical</div>
+                        <div class="dropdown-item" onclick="triggerAction('rotate-canvas-cw')">Rotate Canvas 90° Clockwise</div>
+                        <div class="dropdown-item" onclick="triggerAction('rotate-canvas-ccw')">Rotate Canvas 90° Counter-Clockwise</div>
                     </div>
                 </div>
                 <div class="menu-item" data-menu="layer">Layer
                     <div class="dropdown-menu">
                         <div class="dropdown-item" onclick="triggerAction('new-layer')">New Blank Layer<span class="shortcut">Ctrl+Shift+N</span></div>
                         <div class="dropdown-item" onclick="triggerAction('new-filter-layer')">New Filter Layer…</div>
-                        <div class="dropdown-item" onclick="triggerAction('duplicate-layer')">Duplicate Layer<span class="shortcut">Ctrl+J</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('duplicate-layer')">Duplicate Layer / Via Copy<span class="shortcut">Ctrl+J</span></div>
                         <div class="dropdown-item" onclick="triggerAction('delete-layer')">Delete Layer<span class="shortcut">Del</span></div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('group-layers')">Group Layers<span class="shortcut">Ctrl+G</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('ungroup-layers')">Ungroup Layers<span class="shortcut">Ctrl+Shift+G</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('extract-from-group')">Extract From Group</div>
+                        <div class="dropdown-item" onclick="triggerAction('layer-bring-forward')">Bring Forward<span class="shortcut">Ctrl+]</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('layer-send-backward')">Send Backward<span class="shortcut">Ctrl+[</span></div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('align-left')">Align Left Edges</div>
+                        <div class="dropdown-item" onclick="triggerAction('align-center')">Align Horizontal Centers</div>
+                        <div class="dropdown-item" onclick="triggerAction('align-right')">Align Right Edges</div>
+                        <div class="dropdown-item" onclick="triggerAction('align-top')">Align Top Edges</div>
+                        <div class="dropdown-item" onclick="triggerAction('align-middle')">Align Vertical Centers</div>
+                        <div class="dropdown-item" onclick="triggerAction('align-bottom')">Align Bottom Edges</div>
+                        <div class="dropdown-item" onclick="triggerAction('distribute-horizontal')">Distribute Horizontally</div>
+                        <div class="dropdown-item" onclick="triggerAction('distribute-vertical')">Distribute Vertically</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('toggle-clipping-mask')">Create Clipping Mask<span class="shortcut">Ctrl+Alt+G</span></div>
                         <div class="dropdown-item" onclick="triggerAction('add-layer-mask')">Add Layer Mask</div>
@@ -2970,12 +2987,25 @@
                     break;
                 case 'fill-foreground': engine.fillActiveLayer(engine.foregroundColor); break;
                 case 'fill-background': engine.fillActiveLayer(engine.backgroundColor); break;
-                case 'group-layers': engine.addGroup(); break;
+                case 'group-layers': engine.groupSelectedLayers(); break;
+                case 'ungroup-layers': engine.ungroupLayers(); break;
+                case 'extract-from-group': engine.moveActiveLayerOutOfGroup(); break;
+                case 'layer-bring-forward': engine.moveActiveLayerStep(1); break;
+                case 'layer-send-backward': engine.moveActiveLayerStep(-1); break;
+                case 'align-left': engine.alignLayers('left'); break;
+                case 'align-center': engine.alignLayers('center'); break;
+                case 'align-right': engine.alignLayers('right'); break;
+                case 'align-top': engine.alignLayers('top'); break;
+                case 'align-middle': engine.alignLayers('middle'); break;
+                case 'align-bottom': engine.alignLayers('bottom'); break;
+                case 'distribute-horizontal': engine.distributeLayers('horizontal'); break;
+                case 'distribute-vertical': engine.distributeLayers('vertical'); break;
                 case 'free-transform': setTool('move'); break;
                 case 'new-layer': engine.addLayer(); break;
                 case 'new-filter-layer': openFilterLayerModal(null); break;
-                case 'duplicate-layer': engine.duplicateLayer(); break;
+                case 'duplicate-layer': engine.layerViaCopy(); break;
                 case 'delete-layer': engine.deleteActiveLayer(); break;
+                case 'delete-selection-or-layer': engine.deleteSelectionOrLayer(); break;
                 case 'merge-layers': engine.mergeLayers(); break;
                 case 'flatten-image': engine.flattenImage(); break;
                 case 'toggle-clipping-mask': engine.toggleClippingMask(); break;
@@ -2998,6 +3028,8 @@
                 case 'image-trim': openModal('modalTrim'); break;
                 case 'flip-canvas-h': engine.flipCanvas(true); break;
                 case 'flip-canvas-v': engine.flipCanvas(false); break;
+                case 'rotate-canvas-cw': engine.rotateCanvas90(true); break;
+                case 'rotate-canvas-ccw': engine.rotateCanvas90(false); break;
                 case 'select-all': engine.selectAll(); break;
                 case 'deselect': engine.deselect(); break;
                 case 'invert-selection': engine.invertSelection(); break;
@@ -3451,15 +3483,27 @@
 
         // Global Keyboard Shortcuts (Photoshop standard)
         window.addEventListener('keydown', (e) => {
-            // Ignore keystrokes when typing inside inputs
-            if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+            // Ignore keystrokes when typing inside inputs or editable surfaces
+            if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
 
             const ctrl = e.ctrlKey || e.metaKey;
             const shift = e.shiftKey;
             const alt = e.altKey;
+            const code = e.code || '';
+            const letter = code.startsWith('Key') ? code.slice(3).toLowerCase() : e.key.toLowerCase();
 
             if (ctrl) {
-                switch (e.key.toLowerCase()) {
+                if (code === 'BracketRight' || e.key === ']') {
+                    e.preventDefault();
+                    triggerAction('layer-bring-forward');
+                    return;
+                }
+                if (code === 'BracketLeft' || e.key === '[') {
+                    e.preventDefault();
+                    triggerAction('layer-send-backward');
+                    return;
+                }
+                switch (letter) {
                     case 'z':
                         e.preventDefault();
                         if (shift) triggerAction('redo');
@@ -3477,7 +3521,11 @@
                         else triggerAction(shift ? 'save-as-project' : 'save-project');
                         break;
                     case 'a': e.preventDefault(); triggerAction(alt ? 'select-subject' : (shift ? 'filter-camera-raw' : 'select-all')); break;
-                    case 'f': e.preventDefault(); triggerAction('command-palette'); break;
+                    case 'f':
+                    case 'k':
+                        e.preventDefault();
+                        triggerAction('command-palette');
+                        break;
                     case 'w': e.preventDefault(); triggerAction('close-tab'); break;
                     case "'": e.preventDefault(); triggerAction('toggle-grid'); break;
                     case 'd': e.preventDefault(); triggerAction('deselect'); break;
@@ -3499,27 +3547,37 @@
                     case '-': e.preventDefault(); triggerAction('zoom-out'); break;
                     case 'r': e.preventDefault(); triggerAction('toggle-rulers'); break;
                     case ';': e.preventDefault(); triggerAction('toggle-guides'); break;
-                    case 'g': if (alt) { e.preventDefault(); triggerAction('toggle-clipping-mask'); } break;
+                    case 'g':
+                        e.preventDefault();
+                        if (alt) triggerAction('toggle-clipping-mask');
+                        else if (shift) triggerAction('ungroup-layers');
+                        else triggerAction('group-layers');
+                        break;
                 }
             } else {
-                switch (e.key.toLowerCase()) {
-                    case 'v': document.querySelector('[data-tool="move"]').click(); break;
-                    case 'm': document.querySelector('[data-tool="marquee"]').click(); break;
-                    case 'l': document.querySelector('[data-tool="lasso"]').click(); break;
-                    case 'w': document.querySelector('[data-tool="wand"]').click(); break;
-                    case 'c': document.querySelector('[data-tool="crop"]').click(); break;
-                    case 'i': document.querySelector('[data-tool="eyedropper"]').click(); break;
-                    case 'b': document.querySelector('[data-tool="brush"]').click(); break;
-                    case 'e': document.querySelector('[data-tool="eraser"]').click(); break;
-                    case 's': document.querySelector('[data-tool="heal"]').click(); break;
-                    case 'g': document.querySelector('[data-tool="gradient"]').click(); break;
-                    case 't': document.querySelector('[data-tool="type"]').click(); break;
-                    case 'u': document.querySelector('[data-tool="shape"]').click(); break;
-                    case 'h': document.querySelector('[data-tool="hand"]').click(); break;
-                    case 'z': document.querySelector('[data-tool="zoom"]').click(); break;
+                switch (letter) {
+                    case 'v': document.querySelector('[data-tool="move"]')?.click(); break;
+                    case 'm': document.querySelector('[data-tool="marquee"]')?.click(); break;
+                    case 'l': document.querySelector('[data-tool="lasso"]')?.click(); break;
+                    case 'w': document.querySelector('[data-tool="wand"]')?.click(); break;
+                    case 'c': document.querySelector('[data-tool="crop"]')?.click(); break;
+                    case 'i': document.querySelector('[data-tool="eyedropper"]')?.click(); break;
+                    case 'b': document.querySelector('[data-tool="brush"]')?.click(); break;
+                    case 'e': document.querySelector('[data-tool="eraser"]')?.click(); break;
+                    case 's': document.querySelector('[data-tool="clone"]')?.click(); break;
+                    case 'j': document.querySelector('[data-tool="heal"]')?.click(); break;
+                    case 'g': document.querySelector('[data-tool="gradient"]')?.click(); break;
+                    case 't': document.querySelector('[data-tool="type"]')?.click(); break;
+                    case 'u': document.querySelector('[data-tool="shape"]')?.click(); break;
+                    case 'h': document.querySelector('[data-tool="hand"]')?.click(); break;
+                    case 'z': document.querySelector('[data-tool="zoom"]')?.click(); break;
                     case 'x': swapColors(); break;
                     case 'd': resetColors(); break;
-                    case 'delete': e.preventDefault(); triggerAction('delete-layer'); break;
+                    case 'delete':
+                    case 'backspace':
+                        e.preventDefault();
+                        triggerAction('delete-selection-or-layer');
+                        break;
                 }
             }
         });
