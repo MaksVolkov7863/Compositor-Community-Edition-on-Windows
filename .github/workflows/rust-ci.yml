@@ -3,6 +3,7 @@ name: Native Rust & Tauri v2 CI
 on:
   push:
     branches:
+      - TauriG
       - tauri-rust
       - rust
       - main
@@ -12,9 +13,13 @@ on:
       - 'scripts/rust-parity-check.js'
       - 'windows/src/**'
       - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'windows/tests/**'
+      - 'windows/package*.json'
       - '.github/workflows/rust-ci.yml'
   pull_request:
     branches:
+      - TauriG
       - tauri-rust
       - rust
       - main
@@ -24,11 +29,18 @@ on:
       - 'scripts/rust-parity-check.js'
       - 'windows/src/**'
       - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'windows/tests/**'
+      - 'windows/package*.json'
       - '.github/workflows/rust-ci.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust-check-and-build:
@@ -58,12 +70,12 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
       - name: Install Windows JS runtime dependencies
-        run: npm --prefix windows install --omit=dev --no-audit --no-fund
+        run: npm --prefix windows ci --omit=dev --no-audit --no-fund
 
       - name: Check code formatting
         run: cargo fmt --all -- --check
