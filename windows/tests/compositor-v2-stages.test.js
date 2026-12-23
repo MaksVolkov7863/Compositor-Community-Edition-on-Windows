@@ -268,3 +268,25 @@ describe('Compositor 2.x Stage 2 & Stage 3 Pipeline', () => {
     });
 });
 
+
+it('preserves imported frame zero and media through undo', () => {
+    const e = CompositorEngine.createHeadless(1,1);
+    const l = e.getActiveLayer();
+    e.initGifLayer(l,[{delayMs:100,rgba:Uint8ClampedArray.of(9,8,7,255)}]);
+    l.movie = {filePath:'a.mp4'};
+    e.recordHistory('Import');
+    e.addLayer();
+    e.undo();
+    assert.equal(e.getActiveLayer().movie.filePath,'a.mp4');
+    assert.equal(e.getActiveLayer().gif.frames[0].rgba[0],9);
+});
+it('serializes native operations against the same layer', async () => {
+    const e = CompositorEngine.createHeadless(1,1);
+    const l = e.getActiveLayer();
+    e._rustBackend = () => ({});
+    for (let i=0;i<2;i++) e._applyRustPixelOp(l,'increment',async (_,px) => {
+        px[0]++; px[3]=255; return px;
+    });
+    await e._filterQueues.get(l);
+    assert.equal(l.ctx.getImageData(0,0,1,1).data[0],2);
+});

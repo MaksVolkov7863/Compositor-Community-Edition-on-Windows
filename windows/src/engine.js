@@ -1431,19 +1431,24 @@ class CompositorEngine {
     _applyRustPixelOp(layer, historyLabel, fn) {
         const rust = this._rustBackend();
         if (!rust || !layer || !layer.ctx) return false;
-        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-        fn(rust, imgData.data)
-            .then((outPixels) => {
-                if (outPixels && outPixels.length === imgData.data.length) {
-                    imgData.data.set(outPixels);
-                    layer.ctx.putImageData(imgData, 0, 0);
-                    this.recordHistory(historyLabel);
-                    this.render();
-                }
-            })
-            .catch((err) => {
-                console.error(`Rust filter failed (${historyLabel}):`, err);
-            });
+        this._filterQueues ??= new WeakMap();
+        const queue = this._filterQueues.get(layer) || Promise.resolve();
+        const task = queue.then(async () => {
+            if (!this.layers.includes(layer)) return;
+            const revision = this.history[this.historyIndex];
+            const image = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+            const output = await fn(rust, image.data);
+            if (!this.layers.includes(layer) || this.history[this.historyIndex] !== revision) {
+                this.notifyStatus('Filter cancelled because the document changed.');
+                return;
+            }
+            if (output?.length !== image.data.length) throw new Error('Invalid filter output');
+            image.data.set(output);
+            layer.ctx.putImageData(image, 0, 0);
+            this.recordHistory(historyLabel);
+            this.render();
+        }).catch(error => this.notifyStatus(historyLabel + ' failed: ' + error));
+        this._filterQueues.set(layer, task);
         return true;
     }
 
@@ -2271,7 +2276,7 @@ class CompositorEngine {
                 const copyCanvas = this.createCanvas(l.width, l.height);
                 copyCanvas.width = l.width;
                 copyCanvas.height = l.height;
-                copyCanvas.getContext('2d').drawImage(l.canvas, 0, 0);
+                if (l.canvas) copyCanvas.getContext('2d').drawImage(l.canvas, 0, 0);
 
                 let maskCopy = null;
                 if (l.hasMask && l.maskCanvas) {
@@ -2282,6 +2287,10 @@ class CompositorEngine {
                 }
 
                 return {
+                    isGroup: l.isGroup, parentId: l.parentId, collapsed: l.collapsed,
+                    adjustment: structuredClone(l.adjustment), shape: structuredClone(l.shape),
+                    movie: structuredClone(l.movie), gif: structuredClone(l.gif),
+                    isFilterLayer: l.isFilterLayer, filterLayerSettings: structuredClone(l.filterLayerSettings),
                     id: l.id,
                     name: l.name,
                     visible: l.visible,
@@ -2309,7 +2318,14 @@ class CompositorEngine {
             })
         };
 
+        snapshot.guides = structuredClone(this.guides);
+        snapshot.bytes = snapshot.layers.reduce((n, l) => n + l.width * l.height * 4 *
+            (1 + Number(!!l.maskCanvas) + (l.gif?.frames?.length || 0)), 0);
         this.history.push(snapshot);
+        let bytes = this.history.reduce((total, item) => total + (item.bytes || 0), 0);
+        while (bytes > 512 * 1024 * 1024 && this.history.length > 2) {
+            bytes -= this.history.shift().bytes || 0;
+        }
         if (this.history.length > this.maxHistory) this.history.shift();
         this.historyIndex = this.history.length - 1;
 
@@ -2331,6 +2347,7 @@ class CompositorEngine {
     }
 
     restoreSnapshot(snapshot) {
+        this.guides = structuredClone(snapshot.guides || this.guides);
         this.activeLayerId = snapshot.activeLayerId;
         if (snapshot.width) this.width = snapshot.width;
         if (snapshot.height) this.height = snapshot.height;
@@ -2358,6 +2375,9 @@ class CompositorEngine {
 
             return {
                 ...l,
+                adjustment: structuredClone(l.adjustment), shape: structuredClone(l.shape),
+                movie: structuredClone(l.movie), gif: structuredClone(l.gif),
+                filterLayerSettings: structuredClone(l.filterLayerSettings),
                 liveText: l.liveText ? JSON.parse(JSON.stringify(l.liveText)) : null,
                 shapeType: l.shapeType || null,
                 shapeCornerRadius: l.shapeCornerRadius || 0,
@@ -3827,7 +3847,7 @@ class CompositorEngine {
         }
         layer.gif = {
             loopCount: loopCount || 0,
-            activeFrame: 0,
+            activeFrame: -1,
             frames: frames.map(f => ({
                 delayMs: Math.max(10, parseInt(f.delayMs, 10) || 100),
                 rgba: new Uint8ClampedArray(f.rgba)
@@ -3860,9 +3880,10 @@ class CompositorEngine {
         if (!layer || !layer.gif) return false;
         const frames = layer.gif.frames;
         if (fromIndex < 0 || fromIndex >= frames.length || toIndex < 0 || toIndex >= frames.length) return false;
+        const current = frames[layer.gif.activeFrame];
         const [moved] = frames.splice(fromIndex, 1);
         frames.splice(toIndex, 0, moved);
-        layer.gif.activeFrame = toIndex;
+        layer.gif.activeFrame = frames.indexOf(current);
         this.recordHistory('Reorder GIF Frame');
         return true;
     }
