@@ -244,13 +244,15 @@ impl SegmentationBackend for OnnxBackend {
             tensor[2 * plane + i] = (resized[p + 2] as f32 / 255.0 - MEAN[2]) / STD[2];
         }
 
-        let builder = ort::session::Session::builder().map_err(|_| VisionError::InvalidInput)?;
+        let env = ort::init().build().map_err(|_| VisionError::InvalidInput)?;
+        let builder = ort::session::Session::builder(&env).map_err(|_| VisionError::InvalidInput)?;
         #[cfg(all(windows, feature = "directml"))]
         let builder = builder
             .with_memory_pattern(false)
             .map_err(|_| VisionError::InvalidInput)?
             .with_execution_providers([ort::ep::DirectML::default().build()])
             .map_err(|_| VisionError::InvalidInput)?;
+        let mut builder = builder;
         let mut session = builder
             .commit_from_file(&self.model_path)
             .map_err(|_| VisionError::InvalidInput)?;
