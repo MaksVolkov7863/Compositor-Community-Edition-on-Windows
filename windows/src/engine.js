@@ -3123,6 +3123,300 @@ class CompositorEngine {
         return ok;
     }
 
+    // --- Compositor 2.x Filters & Fill Opacity (Rust-accelerated in Tauri v2, JS fallback in Electron/Node) ---
+
+    _activeMaskForLayer(layer) {
+        return (this.hasSelection && this.selectionMask && this.selectionMask.length === layer.width * layer.height)
+            ? this.selectionMask : null;
+    }
+
+    applyPixelate(cellSize = 8) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const size = Math.max(1, Math.round(cellSize));
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Pixelate', (rust, px) =>
+            rust.applyPixelate(px, layer.width, layer.height, size, mask)
+        )) return true;
+        if (size <= 1) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const w = layer.width, h = layer.height;
+        for (let by = 0; by < h; by += size) {
+            const y1 = Math.min(h, by + size);
+            for (let bx = 0; bx < w; bx += size) {
+                const x1 = Math.min(w, bx + size);
+                let sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+                for (let y = by; y < y1; y++) {
+                    for (let x = bx; x < x1; x++) {
+                        const i = (y * w + x) * 4;
+                        const a = data[i + 3];
+                        sr += data[i] * a; sg += data[i + 1] * a; sb += data[i + 2] * a; sa += a; cnt++;
+                    }
+                }
+                const r = sa > 0 ? Math.round(sr / sa) : 0;
+                const g = sa > 0 ? Math.round(sg / sa) : 0;
+                const b = sa > 0 ? Math.round(sb / sa) : 0;
+                const a = cnt > 0 ? Math.round(sa / cnt) : 0;
+                for (let y = by; y < y1; y++) {
+                    for (let x = bx; x < x1; x++) {
+                        if (mask && mask[y * w + x] === 0) continue;
+                        const i = (y * w + x) * 4;
+                        data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = a;
+                    }
+                }
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: Pixelate');
+        this.render();
+        return true;
+    }
+
+    applyRgbSplit(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const distance = options.distance !== undefined ? options.distance : 8;
+        const angle = options.angle !== undefined ? options.angle : 0;
+        const radial = !!options.radial;
+        const cx = options.cx !== undefined ? options.cx : 0.5;
+        const cy = options.cy !== undefined ? options.cy : 0.5;
+        const reach = options.reach !== undefined ? options.reach : 1.0;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: RGB Split', (rust, px) =>
+            rust.applyRgbSplit(px, layer.width, layer.height, distance, angle, radial, cx, cy, reach, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const src = new Uint8ClampedArray(data);
+        const w = layer.width, h = layer.height;
+        const rad = angle * Math.PI / 180;
+        const dirX = Math.cos(rad) * distance, dirY = Math.sin(rad) * distance;
+        const centerX = cx * (w - 1), centerY = cy * (h - 1);
+        const maxDist = Math.max(1, Math.hypot(w, h) * 0.5);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const idx = (y * w + x) * 4;
+                if (src[idx + 3] === 0 || (mask && mask[y * w + x] === 0)) continue;
+                let ox = dirX, oy = dirY;
+                if (radial) {
+                    const dx = x - centerX, dy = y - centerY;
+                    const d = Math.hypot(dx, dy);
+                    if (d > 1e-4) {
+                        const mag = distance * Math.pow(Math.min(1.5, d / maxDist), reach);
+                        ox = (dx / d) * mag; oy = (dy / d) * mag;
+                    } else { ox = 0; oy = 0; }
+                }
+                const rx = Math.max(0, Math.min(w - 1, Math.round(x + ox)));
+                const ry = Math.max(0, Math.min(h - 1, Math.round(y + oy)));
+                const bx = Math.max(0, Math.min(w - 1, Math.round(x - ox)));
+                const by = Math.max(0, Math.min(h - 1, Math.round(y - oy)));
+                data[idx] = src[(ry * w + rx) * 4];
+                data[idx + 2] = src[(by * w + bx) * 4 + 2];
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: RGB Split');
+        this.render();
+        return true;
+    }
+
+    applyProgressiveBlur(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const fromRadius = options.fromRadius !== undefined ? options.fromRadius : 0;
+        const toRadius = options.toRadius !== undefined ? options.toRadius : 16;
+        const startX = options.startX !== undefined ? options.startX : 0.5;
+        const startY = options.startY !== undefined ? options.startY : 0.0;
+        const endX = options.endX !== undefined ? options.endX : 0.5;
+        const endY = options.endY !== undefined ? options.endY : 1.0;
+        const radial = !!options.radial;
+        const inverted = !!options.inverted;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Progressive Blur', (rust, px) =>
+            rust.applyProgressiveBlur(px, layer.width, layer.height, fromRadius, toRadius, startX, startY, endX, endY, radial, inverted, mask)
+        )) return true;
+        // JS fallback: blend original with Gaussian-blurred copy along gradient
+        const w = layer.width, h = layer.height;
+        const origData = layer.ctx.getImageData(0, 0, w, h);
+        const orig = new Uint8ClampedArray(origData.data);
+        const maxR = Math.max(fromRadius, toRadius);
+        if (maxR >= 0.5) this.applyGaussianBlur(maxR);
+        const blurredData = layer.ctx.getImageData(0, 0, w, h);
+        const out = blurredData.data;
+        const sx = startX * w, sy = startY * h, ex = endX * w, ey = endY * h;
+        const vx = ex - sx, vy = ey - sy;
+        const vLenSq = Math.max(1e-4, vx * vx + vy * vy);
+        const vLen = Math.sqrt(vLenSq);
+        const ascending = toRadius >= fromRadius;
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                if (mask && mask[y * w + x] === 0) {
+                    out[i] = orig[i]; out[i + 1] = orig[i + 1]; out[i + 2] = orig[i + 2]; out[i + 3] = orig[i + 3];
+                    continue;
+                }
+                let t = radial
+                    ? Math.max(0, Math.min(1, Math.hypot(x - sx, y - sy) / vLen))
+                    : Math.max(0, Math.min(1, ((x - sx) * vx + (y - sy) * vy) / vLenSq));
+                if (inverted) t = 1 - t;
+                const blend = ascending ? t * t * (3 - 2 * t) : 1 - t * t * (3 - 2 * t);
+                for (let c = 0; c < 4; c++) out[i + c] = Math.round(orig[i + c] + (out[i + c] - orig[i + c]) * blend);
+            }
+        }
+        layer.ctx.putImageData(blurredData, 0, 0);
+        this.recordHistory('Filter: Progressive Blur');
+        this.render();
+        return true;
+    }
+
+    applyTonalContrast(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const amount = options.amount !== undefined ? options.amount : 0.5;
+        const radius = options.radius !== undefined ? options.radius : 8;
+        const shadows = options.shadows !== undefined ? options.shadows : 1.0;
+        const midtones = options.midtones !== undefined ? options.midtones : 1.0;
+        const highlights = options.highlights !== undefined ? options.highlights : 1.0;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Tonal Contrast', (rust, px) =>
+            rust.applyTonalContrast(px, layer.width, layer.height, amount, radius, shadows, midtones, highlights, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const w = layer.width, h = layer.height;
+        const src = new Uint8ClampedArray(data);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                if (src[i + 3] === 0 || (mask && mask[y * w + x] === 0)) continue;
+                let sr = 0, sg = 0, sb = 0, cnt = 0;
+                for (let dy = -1; dy <= 1; dy++) {
+                    const ny = Math.max(0, Math.min(h - 1, y + dy));
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const nx = Math.max(0, Math.min(w - 1, x + dx));
+                        const ni = (ny * w + nx) * 4;
+                        sr += src[ni]; sg += src[ni + 1]; sb += src[ni + 2]; cnt++;
+                    }
+                }
+                const r = src[i] / 255, g = src[i + 1] / 255, b = src[i + 2] / 255;
+                const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                const ws = (1 - lum) * (1 - lum), wh = lum * lum, wm = Math.max(0, 1 - ws - wh);
+                const gain = amount * (ws * shadows + wm * midtones + wh * highlights);
+                data[i] = Math.max(0, Math.min(255, Math.round(src[i] + (src[i] - sr / cnt) * gain)));
+                data[i + 1] = Math.max(0, Math.min(255, Math.round(src[i + 1] + (src[i + 1] - sg / cnt) * gain)));
+                data[i + 2] = Math.max(0, Math.min(255, Math.round(src[i + 2] + (src[i + 2] - sb / cnt) * gain)));
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: Tonal Contrast');
+        this.render();
+        return true;
+    }
+
+    applyReduceNoise(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const strength = options.strength !== undefined ? options.strength : 0.5;
+        const details = options.details !== undefined ? options.details : 0.3;
+        const color = options.color !== undefined ? options.color : 0.5;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Reduce Noise', (rust, px) =>
+            rust.applyReduceNoise(px, layer.width, layer.height, strength, details, color, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const w = layer.width, h = layer.height;
+        const src = new Uint8ClampedArray(data);
+        const sigmaR = (12 + strength * 55) * (1 - details * 0.6);
+        const inv2R = 1 / Math.max(1, 2 * sigmaR * sigmaR);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                if (src[i + 3] === 0 || (mask && mask[y * w + x] === 0)) continue;
+                let sr = 0, sg = 0, sb = 0, sw = 0;
+                const cr = src[i], cg = src[i + 1], cb = src[i + 2];
+                for (let dy = -1; dy <= 1; dy++) {
+                    const ny = Math.max(0, Math.min(h - 1, y + dy));
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const nx = Math.max(0, Math.min(w - 1, x + dx));
+                        const ni = (ny * w + nx) * 4;
+                        const dr = src[ni] - cr, dg = src[ni + 1] - cg, db = src[ni + 2] - cb;
+                        const wgt = Math.exp(-(dr * dr + dg * dg + db * db) * inv2R);
+                        sr += src[ni] * wgt; sg += src[ni + 1] * wgt; sb += src[ni + 2] * wgt; sw += wgt;
+                    }
+                }
+                if (sw > 0) {
+                    data[i] = Math.round(cr + (sr / sw - cr) * strength);
+                    data[i + 1] = Math.round(cg + (sg / sw - cg) * strength);
+                    data[i + 2] = Math.round(cb + (sb / sw - cb) * strength);
+                }
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: Reduce Noise');
+        this.render();
+        return true;
+    }
+
+    applyRetroPrint(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const dotSize = options.dotSize !== undefined ? options.dotSize : 6;
+        const inkWear = options.inkWear !== undefined ? options.inkWear : 0.2;
+        const grain = options.grain !== undefined ? options.grain : 0.15;
+        const glow = options.glow !== undefined ? options.glow : 0.1;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Retro Print', (rust, px) =>
+            rust.applyRetroPrint(px, layer.width, layer.height, dotSize, inkWear, grain, glow, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const w = layer.width, h = layer.height;
+        const period = Math.max(2, dotSize);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                if (data[i + 3] === 0 || (mask && mask[y * w + x] === 0)) continue;
+                const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
+                const k = 1 - Math.max(r, g, b);
+                const du = (x / period) - Math.floor(x / period) - 0.5;
+                const dv = (y / period) - Math.floor(y / period) - 0.5;
+                const dot = Math.hypot(du, dv) * Math.SQRT2 < Math.sqrt(k) ? 1 : 0;
+                const shade = 1 - dot * (0.85 - inkWear * 0.25);
+                data[i] = Math.max(0, Math.min(255, Math.round(r * 250 * shade)));
+                data[i + 1] = Math.max(0, Math.min(255, Math.round(g * 246 * shade)));
+                data[i + 2] = Math.max(0, Math.min(255, Math.round(b * 238 * shade)));
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: Retro Print');
+        this.render();
+        return true;
+    }
+
+    applyFillOpacity(opacity = 1.0) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const factor = Math.max(0, Math.min(1, opacity));
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Fill Opacity', (rust, px) =>
+            rust.applyFillOpacity(px, factor, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const w = layer.width;
+        for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 3] === 0) continue;
+            if (mask && mask[i >> 2] === 0) continue;
+            data[i + 3] = Math.round(data[i + 3] * factor);
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Fill Opacity');
+        this.render();
+        return true;
+    }
+
     // --- Blur Brush Tool (Mac BlurBrush parity) ---
     applyBlurBrush(x, y, radius = 20, strength = 0.8, isMask = false) {
         const layer = this.getActiveLayer();

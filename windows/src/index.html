@@ -27,6 +27,7 @@
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('export-png')">Export PNG…<span class="shortcut">Ctrl+Shift+E</span></div>
                         <div class="dropdown-item" onclick="triggerAction('export-jpeg')">Export JPEG…<span class="shortcut">Ctrl+Alt+Shift+S</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('export-webp')">Export WebP…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-tiff')">Export TIFF…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('close-tab')">Close Tab<span class="shortcut">Ctrl+W</span></div>
@@ -79,6 +80,7 @@
                         <div class="dropdown-item" onclick="triggerAction('flatten-image')">Flatten Image</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('layer-effects')">Layer Effects…</div>
+                        <div class="dropdown-item" onclick="triggerAction('layer-fill-opacity')">Fill Opacity…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('flip-layer-h')">Flip Layer Horizontal</div>
                         <div class="dropdown-item" onclick="triggerAction('flip-layer-v')">Flip Layer Vertical</div>
@@ -102,10 +104,18 @@
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-gaussian-blur')">Gaussian Blur…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-motion-blur')">Motion Blur…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-progressive-blur')">Progressive Blur…</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-tonal-contrast')">Tonal Contrast…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-reduce-noise')">Reduce Noise…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-add-noise')">Add Noise…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-film-grain')">Film Grain…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-exposure')">Exposure…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-gradient-map')">Gradient Map</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-pixelate')">Pixelate…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-rgb-split')">RGB Split…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-retro-print')">Retro Print…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('remove-background')">Remove Background</div>
                     </div>
@@ -637,6 +647,239 @@
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeModal('modalMotionBlur')">Cancel</button>
                 <button class="btn btn-primary" onclick="confirmMotionBlur()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pixelate Dialog -->
+    <div class="modal-overlay" id="modalPixelate">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>Pixelate</span>
+                <button class="modal-close-btn" onclick="closeModal('modalPixelate')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Cell Size:</span>
+                    <input type="range" id="pixelateCellSlider" class="option-slider" min="2" max="128" value="8" style="flex:1" oninput="document.getElementById('pixelateCellVal').value=this.value">
+                    <input type="number" id="pixelateCellVal" class="option-input" value="8" min="2" max="128" style="width:52px" onchange="document.getElementById('pixelateCellSlider').value=this.value">
+                    <span>px</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalPixelate')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmPixelate()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- RGB Split Dialog -->
+    <div class="modal-overlay" id="modalRgbSplit">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>RGB Split</span>
+                <button class="modal-close-btn" onclick="closeModal('modalRgbSplit')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Distance:</span>
+                    <input type="range" id="rgbSplitDistSlider" class="option-slider" min="0" max="60" value="8" style="flex:1" oninput="document.getElementById('rgbSplitDistVal').value=this.value">
+                    <input type="number" id="rgbSplitDistVal" class="option-input" value="8" min="0" max="60" style="width:52px" onchange="document.getElementById('rgbSplitDistSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Angle:</span>
+                    <input type="range" id="rgbSplitAngleSlider" class="option-slider" min="-180" max="180" value="0" style="flex:1" oninput="document.getElementById('rgbSplitAngleVal').value=this.value">
+                    <input type="number" id="rgbSplitAngleVal" class="option-input" value="0" min="-180" max="180" style="width:52px" onchange="document.getElementById('rgbSplitAngleSlider').value=this.value">
+                    <span>°</span>
+                </div>
+                <div class="form-row">
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                        <input type="checkbox" id="rgbSplitRadial"> Radial (lens chromatic aberration)
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalRgbSplit')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmRgbSplit()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Progressive Blur Dialog -->
+    <div class="modal-overlay" id="modalProgressiveBlur">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>Progressive Blur</span>
+                <button class="modal-close-btn" onclick="closeModal('modalProgressiveBlur')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Start Radius:</span>
+                    <input type="range" id="progBlurFromSlider" class="option-slider" min="0" max="60" value="0" style="flex:1" oninput="document.getElementById('progBlurFromVal').value=this.value">
+                    <input type="number" id="progBlurFromVal" class="option-input" value="0" min="0" max="60" style="width:52px" onchange="document.getElementById('progBlurFromSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">End Radius:</span>
+                    <input type="range" id="progBlurToSlider" class="option-slider" min="0" max="80" value="16" style="flex:1" oninput="document.getElementById('progBlurToVal').value=this.value">
+                    <input type="number" id="progBlurToVal" class="option-input" value="16" min="0" max="80" style="width:52px" onchange="document.getElementById('progBlurToSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row" style="gap:16px;">
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="checkbox" id="progBlurRadial"> Radial
+                    </label>
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="checkbox" id="progBlurInverted"> Invert Direction
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalProgressiveBlur')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmProgressiveBlur()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tonal Contrast Dialog -->
+    <div class="modal-overlay" id="modalTonalContrast">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>Tonal Contrast</span>
+                <button class="modal-close-btn" onclick="closeModal('modalTonalContrast')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Amount:</span>
+                    <input type="range" id="tcAmountSlider" class="option-slider" min="0" max="200" value="50" style="flex:1" oninput="document.getElementById('tcAmountVal').value=this.value">
+                    <input type="number" id="tcAmountVal" class="option-input" value="50" min="0" max="200" style="width:52px" onchange="document.getElementById('tcAmountSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Radius:</span>
+                    <input type="range" id="tcRadiusSlider" class="option-slider" min="1" max="48" value="8" style="flex:1" oninput="document.getElementById('tcRadiusVal').value=this.value">
+                    <input type="number" id="tcRadiusVal" class="option-input" value="8" min="1" max="48" style="width:52px" onchange="document.getElementById('tcRadiusSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Shadows:</span>
+                    <input type="range" id="tcShadowsSlider" class="option-slider" min="0" max="200" value="100" style="flex:1" oninput="document.getElementById('tcShadowsVal').value=this.value">
+                    <input type="number" id="tcShadowsVal" class="option-input" value="100" min="0" max="200" style="width:52px" onchange="document.getElementById('tcShadowsSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Midtones:</span>
+                    <input type="range" id="tcMidtonesSlider" class="option-slider" min="0" max="200" value="100" style="flex:1" oninput="document.getElementById('tcMidtonesVal').value=this.value">
+                    <input type="number" id="tcMidtonesVal" class="option-input" value="100" min="0" max="200" style="width:52px" onchange="document.getElementById('tcMidtonesSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Highlights:</span>
+                    <input type="range" id="tcHighlightsSlider" class="option-slider" min="0" max="200" value="100" style="flex:1" oninput="document.getElementById('tcHighlightsVal').value=this.value">
+                    <input type="number" id="tcHighlightsVal" class="option-input" value="100" min="0" max="200" style="width:52px" onchange="document.getElementById('tcHighlightsSlider').value=this.value">
+                    <span>%</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalTonalContrast')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmTonalContrast()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Reduce Noise Dialog -->
+    <div class="modal-overlay" id="modalReduceNoise">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>Reduce Noise</span>
+                <button class="modal-close-btn" onclick="closeModal('modalReduceNoise')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Strength:</span>
+                    <input type="range" id="rnStrengthSlider" class="option-slider" min="0" max="100" value="50" style="flex:1" oninput="document.getElementById('rnStrengthVal').value=this.value">
+                    <input type="number" id="rnStrengthVal" class="option-input" value="50" min="0" max="100" style="width:52px" onchange="document.getElementById('rnStrengthSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Preserve Detail:</span>
+                    <input type="range" id="rnDetailsSlider" class="option-slider" min="0" max="100" value="30" style="flex:1" oninput="document.getElementById('rnDetailsVal').value=this.value">
+                    <input type="number" id="rnDetailsVal" class="option-input" value="30" min="0" max="100" style="width:52px" onchange="document.getElementById('rnDetailsSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Color Noise:</span>
+                    <input type="range" id="rnColorSlider" class="option-slider" min="0" max="100" value="50" style="flex:1" oninput="document.getElementById('rnColorVal').value=this.value">
+                    <input type="number" id="rnColorVal" class="option-input" value="50" min="0" max="100" style="width:52px" onchange="document.getElementById('rnColorSlider').value=this.value">
+                    <span>%</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalReduceNoise')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmReduceNoise()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Retro Print Dialog -->
+    <div class="modal-overlay" id="modalRetroPrint">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>Retro Print</span>
+                <button class="modal-close-btn" onclick="closeModal('modalRetroPrint')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Dot Size:</span>
+                    <input type="range" id="rpDotSlider" class="option-slider" min="2" max="24" value="6" style="flex:1" oninput="document.getElementById('rpDotVal').value=this.value">
+                    <input type="number" id="rpDotVal" class="option-input" value="6" min="2" max="24" style="width:52px" onchange="document.getElementById('rpDotSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Ink Wear:</span>
+                    <input type="range" id="rpWearSlider" class="option-slider" min="0" max="100" value="20" style="flex:1" oninput="document.getElementById('rpWearVal').value=this.value">
+                    <input type="number" id="rpWearVal" class="option-input" value="20" min="0" max="100" style="width:52px" onchange="document.getElementById('rpWearSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Paper Grain:</span>
+                    <input type="range" id="rpGrainSlider" class="option-slider" min="0" max="100" value="15" style="flex:1" oninput="document.getElementById('rpGrainVal').value=this.value">
+                    <input type="number" id="rpGrainVal" class="option-input" value="15" min="0" max="100" style="width:52px" onchange="document.getElementById('rpGrainSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Warm Glow:</span>
+                    <input type="range" id="rpGlowSlider" class="option-slider" min="0" max="100" value="10" style="flex:1" oninput="document.getElementById('rpGlowVal').value=this.value">
+                    <input type="number" id="rpGlowVal" class="option-input" value="10" min="0" max="100" style="width:52px" onchange="document.getElementById('rpGlowSlider').value=this.value">
+                    <span>%</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalRetroPrint')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmRetroPrint()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Fill Opacity Dialog -->
+    <div class="modal-overlay" id="modalFillOpacity">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <span>Fill Opacity</span>
+                <button class="modal-close-btn" onclick="closeModal('modalFillOpacity')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Fill Opacity:</span>
+                    <input type="range" id="fillOpacitySlider" class="option-slider" min="0" max="100" value="100" style="flex:1" oninput="document.getElementById('fillOpacityVal').value=this.value">
+                    <input type="number" id="fillOpacityVal" class="option-input" value="100" min="0" max="100" style="width:52px" onchange="document.getElementById('fillOpacitySlider').value=this.value">
+                    <span>%</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalFillOpacity')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmFillOpacity()">Apply</button>
             </div>
         </div>
     </div>
@@ -1368,6 +1611,67 @@
             closeModal('modalMotionBlur');
         }
 
+        function confirmPixelate() {
+            const cellSize = parseFloat(document.getElementById('pixelateCellVal').value) || 8;
+            engine.applyPixelate(cellSize);
+            closeModal('modalPixelate');
+        }
+
+        function confirmRgbSplit() {
+            engine.applyRgbSplit({
+                distance: parseFloat(document.getElementById('rgbSplitDistVal').value) || 0,
+                angle: parseFloat(document.getElementById('rgbSplitAngleVal').value) || 0,
+                radial: document.getElementById('rgbSplitRadial').checked
+            });
+            closeModal('modalRgbSplit');
+        }
+
+        function confirmProgressiveBlur() {
+            engine.applyProgressiveBlur({
+                fromRadius: parseFloat(document.getElementById('progBlurFromVal').value) || 0,
+                toRadius: parseFloat(document.getElementById('progBlurToVal').value) || 16,
+                radial: document.getElementById('progBlurRadial').checked,
+                inverted: document.getElementById('progBlurInverted').checked
+            });
+            closeModal('modalProgressiveBlur');
+        }
+
+        function confirmTonalContrast() {
+            engine.applyTonalContrast({
+                amount: (parseFloat(document.getElementById('tcAmountVal').value) || 0) / 100,
+                radius: parseFloat(document.getElementById('tcRadiusVal').value) || 8,
+                shadows: (parseFloat(document.getElementById('tcShadowsVal').value) || 100) / 100,
+                midtones: (parseFloat(document.getElementById('tcMidtonesVal').value) || 100) / 100,
+                highlights: (parseFloat(document.getElementById('tcHighlightsVal').value) || 100) / 100
+            });
+            closeModal('modalTonalContrast');
+        }
+
+        function confirmReduceNoise() {
+            engine.applyReduceNoise({
+                strength: (parseFloat(document.getElementById('rnStrengthVal').value) || 0) / 100,
+                details: (parseFloat(document.getElementById('rnDetailsVal').value) || 0) / 100,
+                color: (parseFloat(document.getElementById('rnColorVal').value) || 0) / 100
+            });
+            closeModal('modalReduceNoise');
+        }
+
+        function confirmRetroPrint() {
+            engine.applyRetroPrint({
+                dotSize: parseFloat(document.getElementById('rpDotVal').value) || 6,
+                inkWear: (parseFloat(document.getElementById('rpWearVal').value) || 0) / 100,
+                grain: (parseFloat(document.getElementById('rpGrainVal').value) || 0) / 100,
+                glow: (parseFloat(document.getElementById('rpGlowVal').value) || 0) / 100
+            });
+            closeModal('modalRetroPrint');
+        }
+
+        function confirmFillOpacity() {
+            const opacity = (parseFloat(document.getElementById('fillOpacityVal').value) || 0) / 100;
+            engine.applyFillOpacity(opacity);
+            closeModal('modalFillOpacity');
+        }
+
         function confirmCameraRaw() {
             const settings = {
                 temperature: parseFloat(document.getElementById('crTempVal').value) || 0,
@@ -1475,6 +1779,7 @@
                 case 'save-as-project': handleSaveProject(true); break;
                 case 'export-png': handleExportPNG(); break;
                 case 'export-jpeg': handleExportJPEG(); break;
+                case 'export-webp': handleExportWebP(); break;
                 case 'export-tiff': handleExportTIFF(); break;
                 case 'close-tab': DocumentTabs.close(); break;
                 case 'command-palette': CommandPalette.toggle(); break;
@@ -1510,6 +1815,7 @@
                 case 'toggle-clipping-mask': engine.toggleClippingMask(); break;
                 case 'add-layer-mask': engine.addMaskToLayer(engine.getActiveLayer()); break;
                 case 'layer-effects': openLayerEffectsModal(); break;
+                case 'layer-fill-opacity': openModal('modalFillOpacity'); break;
                 case 'flip-layer-h': engine.flipLayer(true); break;
                 case 'flip-layer-v': engine.flipLayer(false); break;
                 case 'canvas-size': openSizeModal('modalCanvasSize'); break;
@@ -1538,8 +1844,14 @@
                 case 'filter-invert': engine.applyInvert(); break;
                 case 'filter-gaussian-blur': openModal('modalBlur'); break;
                 case 'filter-motion-blur': openModal('modalMotionBlur'); break;
+                case 'filter-progressive-blur': openModal('modalProgressiveBlur'); break;
+                case 'filter-tonal-contrast': openModal('modalTonalContrast'); break;
+                case 'filter-reduce-noise': openModal('modalReduceNoise'); break;
                 case 'filter-film-grain': engine.applyFilmGrain(); break;
                 case 'filter-add-noise': openModal('modalNoise'); break;
+                case 'filter-pixelate': openModal('modalPixelate'); break;
+                case 'filter-rgb-split': openModal('modalRgbSplit'); break;
+                case 'filter-retro-print': openModal('modalRetroPrint'); break;
                 case 'zoom-fit': engine.fitToScreen(); break;
                 case 'zoom-100': engine.zoomTo(1.0); break;
                 case 'zoom-in': engine.zoomIn(); break;
@@ -1843,6 +2155,27 @@
             });
             if (res.success) engine.notifyStatus('Exported TIFF.');
             else if (!res.canceled) engine.notifyStatus(`Couldn't export TIFF: ${res.error}`);
+        }
+
+        async function handleExportWebP() {
+            const tab = DocumentTabs.active;
+            const baseName = tab ? tab.title.replace(/\.[^.]+$/, '') : 'Compositor_Export';
+            if (window.electronAPI && window.electronAPI.exportWebP) {
+                const img = engine.ctx.getImageData(0, 0, engine.width, engine.height);
+                const res = await window.electronAPI.exportWebP({
+                    width: engine.width, height: engine.height, rgba: img.data.buffer,
+                    defaultPath: baseName + '.webp'
+                });
+                if (res && res.success) engine.notifyStatus('Exported WebP.');
+                else if (res && !res.canceled) engine.notifyStatus(`Couldn't export WebP: ${res.error}`);
+                return;
+            }
+            const dataUrl = engine.canvas.toDataURL('image/webp', 0.92);
+            const a = document.createElement('a');
+            a.href = dataUrl;
+            a.download = baseName + '.webp';
+            a.click();
+            engine.notifyStatus('Exported WebP.');
         }
 
         // Select > Subject and Filter > Remove Background (local saliency segmentation, see vision-segmentation.js)
