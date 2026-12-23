@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CompositorProjectManifest",
-  "description": "Schema definition for Compositor .comp project manifest.json (versions 1 through 25)",
+  "description": "Schema definition for Compositor .comp project manifest.json (versions 1 through 25 and 27)",
   "type": "object",
   "required": [
     "format",
@@ -16,7 +16,7 @@
     "version": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 25
+      "maximum": 27
     },
     "uuid": {
       "type": "string"
@@ -152,6 +152,15 @@
           "transform": {
             "type": "object",
             "properties": {
+              "origin": {
+                "type": "array"
+              },
+              "size": {
+                "type": "array"
+              },
+              "sampling": {
+                "type": "string"
+              },
               "x": {
                 "type": "number"
               },

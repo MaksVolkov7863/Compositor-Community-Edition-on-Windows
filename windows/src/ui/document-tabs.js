@@ -6,7 +6,8 @@
  * came from, so Save writes back there and the file is watched for outside changes.
  */
 (function () {
-    const STATE_KEYS = ['nativeRaster', 'width', 'height', 'resolution', 'layers', 'activeLayerId', 'history', 'historyIndex',
+    const STATE_KEYS = ['nativeRaster', 'opQueue', 'documentUUID', 'sourceVersion', 'extraMetadata',
+        'hasUnsupportedMetadata', 'width', 'height', 'resolution', 'layers', 'activeLayerId', 'history', 'historyIndex',
         'guides', 'selection', 'selectionPath', 'transformBox', 'cropBox'];
     let tabs = [];
     let activeId = null;
@@ -87,6 +88,11 @@
             tabs.push(tab);
             activeId = tab.id;
             engine.nativeRaster = null;
+            engine.opQueue = typeof DocumentOperationQueue === 'function' ? new DocumentOperationQueue() : null;
+            engine.documentUUID = null;
+            engine.sourceVersion = null;
+            engine.extraMetadata = null;
+            engine.hasUnsupportedMetadata = false;
             engine.history = [];
             engine.historyIndex = -1;
             engine.selection = null;
@@ -119,9 +125,15 @@
             if (state && state.history?.[state.historyIndex] !== tab.saved &&
                 typeof window.confirm === 'function' &&
                 !window.confirm('Close ' + tab.title + '? Unsaved changes will be lost.')) return;
+            state?.opQueue?.close();
             state?.nativeRaster?.close();
             if (tabs.length === 1) {
                 engine.nativeRaster = null;
+                engine.opQueue = typeof DocumentOperationQueue === 'function' ? new DocumentOperationQueue() : null;
+                engine.documentUUID = null;
+                engine.sourceVersion = null;
+                engine.extraMetadata = null;
+                engine.hasUnsupportedMetadata = false;
                 // The last tab stays: it becomes a fresh blank document, as on the Mac
                 tabs[0] = { id: nextId++, title: `Untitled-${untitled++}`, filePath: null, state: null };
                 activeId = tabs[0].id;

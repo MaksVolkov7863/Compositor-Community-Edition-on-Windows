@@ -41,9 +41,65 @@ class ProjectStore {
         });
     }
 
+    static isSupportedVersion(version) {
+        return Number.isInteger(version) && ((version >= 1 && version <= 25) || version === 27);
+    }
+
+    static KNOWN_MANIFEST_KEYS = new Set([
+        'format', 'version', 'colorSpace', 'uuid', 'documentID', 'dimensions', 'width', 'height',
+        'resolution', 'activeLayerUUID', 'activeLayerID', 'guides', 'layers'
+    ]);
+
+    static KNOWN_LAYER_KEYS = new Set([
+        'uuid', 'id', 'name', 'visible', 'isVisible', 'opacity', 'blendMode', 'transform',
+        'isGroup', 'parentID', 'parentId', 'maskSourceID', 'maskSourceId', 'imageFile',
+        'maskFile', 'maskEnabled', 'maskLinked', 'maskPlacement', 'adjustment', 'shape',
+        'text', 'effects', 'filterLayerSettings', 'gif', 'movie'
+    ]);
+
+    static extractUnknownFields(obj, knownKeys) {
+        if (!obj || typeof obj !== 'object') return null;
+        let extra = null;
+        for (const [k, v] of Object.entries(obj)) {
+            if (!knownKeys.has(k)) {
+                if (!extra) extra = {};
+                extra[k] = v;
+            }
+        }
+        return extra;
+    }
+
+    static hasUnsupportedMetadata(project) {
+        if (!project) return false;
+        if (project.hasUnsupportedMetadata) return true;
+        if (project.extraMetadata && Object.keys(project.extraMetadata).length > 0) return true;
+        return (project.layers || []).some(l =>
+            (l._extra && Object.keys(l._extra).length > 0) ||
+            (typeof l.imageFile === 'string' && l.imageFile.toLowerCase().endsWith('.exr'))
+        );
+    }
+
+    static resolveTransform(t, fallbackWidth, fallbackHeight) {
+        const tr = t || {};
+        const ox = Array.isArray(tr.origin) ? tr.origin[0] : (tr.x !== undefined ? tr.x : (tr.origin?.x ?? 0));
+        const oy = Array.isArray(tr.origin) ? tr.origin[1] : (tr.y !== undefined ? tr.y : (tr.origin?.y ?? 0));
+        const sw = Array.isArray(tr.size) ? tr.size[0] : (tr.width || tr.size?.width || fallbackWidth);
+        const sh = Array.isArray(tr.size) ? tr.size[1] : (tr.height || tr.size?.height || fallbackHeight);
+        return {
+            x: Number.isFinite(ox) ? ox : 0,
+            y: Number.isFinite(oy) ? oy : 0,
+            width: Number.isFinite(sw) && sw > 0 ? sw : fallbackWidth,
+            height: Number.isFinite(sh) && sh > 0 ? sh : fallbackHeight,
+            rotation: Number.isFinite(tr.rotation) ? tr.rotation : 0,
+            flipX: !!tr.flipX,
+            flipY: !!tr.flipY,
+            sampling: tr.sampling || 'High quality'
+        };
+    }
+
     /**
      * Packs the current project state into a .comp package (ZIP format)
-     * Uses v9 for legacy layers and v25 for multimedia and filters.
+     * Uses v9 for legacy layers and v25/v27 for multimedia and filters.
      */
     static async serializeProject(project, JSZip) {
         const zip = new JSZip();
@@ -60,7 +116,7 @@ class ProjectStore {
 
     /**
      * Unpacks a .comp package and reconstructs the document and layers.
-     * Supports manifest versions 1 through 25.
+     * Supports manifest versions 1 through 25 and 27 (macOS GIF builds).
      */
     static async deserializeProject(base64Zip, JSZip) {
         const zip = await JSZip.loadAsync(base64Zip, { base64: true });
@@ -77,22 +133,25 @@ class ProjectStore {
         }
 
         const version = typeof manifest.version === 'number' ? manifest.version : parseInt(manifest.version, 10);
-        if (isNaN(version) || version < 1 || version > 25) {
-            throw new Error(`Unsupported project format version: ${manifest.version}. This app supports versions 1–25.`);
+        if (!this.isSupportedVersion(version)) {
+            throw new Error(`Unsupported project format version: ${manifest.version}. This app supports versions 1–25 and 27.`);
         }
 
-        const width = manifest.dimensions ? manifest.dimensions.width : manifest.width;
-        const height = manifest.dimensions ? manifest.dimensions.height : manifest.height;
+        const width = manifest.width ?? manifest.dimensions?.width;
+        const height = manifest.height ?? manifest.dimensions?.height;
+        const extraMetadata = this.extractUnknownFields(manifest, this.KNOWN_MANIFEST_KEYS);
 
         const project = {
-            uuid: manifest.uuid || manifest.documentID || this.generateUUID(),
+            uuid: manifest.documentID || manifest.uuid || this.generateUUID(),
             version: version,
             width: width,
             height: height,
             resolution: manifest.resolution || 72,
-            activeLayerId: manifest.activeLayerUUID || manifest.activeLayerID,
+            activeLayerId: manifest.activeLayerID || manifest.activeLayerUUID || null,
             guides: { horizontal: [], vertical: [] },
-            layers: []
+            layers: [],
+            extraMetadata,
+            hasUnsupportedMetadata: !!extraMetadata
         };
 
         // Restore alignment guides if present (manifest v8+)
@@ -106,29 +165,33 @@ class ProjectStore {
             }
         }
 
-        const readFrame = key => zip.file("images/" + key)?.async("base64");
+        const readFrame = key => (zip.file("images/" + key) || zip.file(key))?.async("base64");
         const layersList = manifest.layers || [];
         for (const record of layersList) {
-            const layerTransform = record.transform || {};
-            const layerWidth = layerTransform.width || project.width;
-            const layerHeight = layerTransform.height || project.height;
+            const tr = this.resolveTransform(record.transform, project.width, project.height);
+            const layerExtra = this.extractUnknownFields(record, this.KNOWN_LAYER_KEYS);
+            if (layerExtra || (typeof record.imageFile === 'string' && record.imageFile.toLowerCase().endsWith('.exr'))) {
+                project.hasUnsupportedMetadata = true;
+            }
 
             const layer = {
-                id: record.uuid || record.id,
+                id: record.id || record.uuid,
                 name: record.name,
-                visible: record.visible !== undefined ? record.visible : (record.isVisible !== false),
+                visible: record.isVisible !== undefined ? record.isVisible : (record.visible !== false),
                 opacity: record.opacity !== undefined ? record.opacity : 1.0,
                 blendMode: record.blendMode || "Normal",
-                x: layerTransform.x !== undefined ? layerTransform.x : (layerTransform.origin?.x || 0),
-                y: layerTransform.y !== undefined ? layerTransform.y : (layerTransform.origin?.y || 0),
-                width: layerWidth,
-                height: layerHeight,
-                rotation: layerTransform.rotation || 0,
-                flipX: !!layerTransform.flipX,
-                flipY: !!layerTransform.flipY,
+                x: tr.x,
+                y: tr.y,
+                width: tr.width,
+                height: tr.height,
+                rotation: tr.rotation,
+                flipX: tr.flipX,
+                flipY: tr.flipY,
+                sampling: tr.sampling,
                 isGroup: !!record.isGroup,
                 parentId: record.parentID || record.parentId || null,
                 maskSourceId: record.maskSourceID || record.maskSourceId || null,
+                imageFile: record.imageFile || null,
                 hasMask: !!record.maskFile,
                 maskEnabled: record.maskEnabled !== false,
                 maskLinked: record.maskLinked !== false,
@@ -141,7 +204,8 @@ class ProjectStore {
                 isFilterLayer: !!record.filterLayerSettings,
                 filterLayerSettings: record.filterLayerSettings || null,
                 gif: null,
-                movie: record.movie || null
+                movie: record.movie || null,
+                _extra: layerExtra
             };
 
             // Reconstruct text style
@@ -153,7 +217,9 @@ class ProjectStore {
                     alignment: record.text.alignment || 'left',
                     tracking: record.text.tracking || 0,
                     leading: record.text.leading || 0,
-                    boxSize: record.text.boxSize || null
+                    boxSize: record.text.boxSize || null,
+                    colorRuns: record.text.colorRuns || null,
+                    fontRuns: record.text.fontRuns || null
                 };
             }
 
@@ -199,16 +265,30 @@ class ProjectStore {
 
     /**
      * Builds `{ manifest, assets }` (base64 PNGs) for native Rust `compositor-format` saving.
+     * Writes canonical macOS Swift keys (`documentID`, `width`, `height`, `activeLayerID`,
+     * `id`, `isVisible`, `transform.origin`, `transform.size`, `transform.sampling`)
+     * alongside legacy Windows aliases so Mac <-> Windows interchange works seamlessly.
      */
     static buildCompPayload(project) {
+        const docId = project.uuid || project.documentID || this.generateUUID();
+        const activeId = project.activeLayerId || null;
+        let version = 9;
+        if (project.sourceVersion && this.isSupportedVersion(project.sourceVersion) && project.sourceVersion > version) {
+            version = project.sourceVersion;
+        }
         const manifest = {
+            ...(project.extraMetadata || {}),
             format: "com.compositor.project",
-            version: 9,
-            colorSpace: "sRGB",
-            uuid: project.uuid || this.generateUUID(),
+            version,
+            colorSpace: project.colorSpace || "sRGB",
+            documentID: docId,
+            uuid: docId,
+            width: project.width,
+            height: project.height,
             dimensions: { width: project.width, height: project.height },
             resolution: project.resolution || 72,
-            activeLayerUUID: project.activeLayerId || null,
+            activeLayerID: activeId,
+            activeLayerUUID: activeId,
             layers: []
         };
         if (project.guides) {
@@ -230,20 +310,29 @@ class ProjectStore {
         }
         const assets = {};
         for (const layer of project.layers) {
+            const x = layer.x || 0;
+            const y = layer.y || 0;
+            const isVis = layer.visible !== false;
             const record = {
+                ...(layer._extra || {}),
+                id: layer.id,
                 uuid: layer.id,
                 name: layer.name,
-                visible: layer.visible !== false,
+                isVisible: isVis,
+                visible: isVis,
                 opacity: layer.opacity !== undefined ? layer.opacity : 1.0,
                 blendMode: layer.blendMode || "Normal",
                 transform: {
-                    x: layer.x || 0,
-                    y: layer.y || 0,
+                    origin: [x, y],
+                    size: [layer.width, layer.height],
+                    x,
+                    y,
                     width: layer.width,
                     height: layer.height,
                     rotation: layer.rotation || 0,
                     flipX: !!layer.flipX,
-                    flipY: !!layer.flipY
+                    flipY: !!layer.flipY,
+                    sampling: layer.sampling || 'High quality'
                 }
             };
             if (layer.isGroup) record.isGroup = true;
@@ -264,6 +353,8 @@ class ProjectStore {
                     leading: textObj.leading || 0,
                     boxSize: textObj.boxSize || null
                 };
+                if (textObj.colorRuns) record.text.colorRuns = textObj.colorRuns;
+                if (textObj.fontRuns) record.text.fontRuns = textObj.fontRuns;
             }
             if (layer.effects && Object.keys(layer.effects).length > 0) record.effects = layer.effects;
             if (!layer.isGroup && layer.canvas) {
@@ -279,27 +370,77 @@ class ProjectStore {
                 if (layer.maskLinked === false || layer.maskPlacement) {
                     record.maskLinked = layer.maskLinked !== false;
                     if (layer.maskPlacement) record.maskPlacement = layer.maskPlacement;
-                    manifest.version = 25;
+                    if (manifest.version < 25) manifest.version = 25;
                 }
             }
-            if (layer.isFilterLayer || layer.movie || layer.gif) manifest.version = 25;
+            if (layer.isFilterLayer || layer.movie || layer.gif) {
+                if (manifest.version < 25) manifest.version = 25;
+            }
             if (layer.isFilterLayer) record.filterLayerSettings = layer.filterLayerSettings;
             if (layer.movie) record.movie = layer.movie;
             if (layer.gif) {
-                const { frames, activeFrame, loopCount } = layer.gif;
-                const frameFiles = frames.map((frame, i) => {
-                    const key = layer.id + '.' + i + '.rgba';
+                const { frames = [], activeFrame = 0, loopCount = 0 } = layer.gif;
+                const sourceFile = layer.gif.sourceFile || `${layer.id}.gif`;
+                if (layer.gif.sourceBytesBase64) {
+                    assets[sourceFile] = layer.gif.sourceBytesBase64;
+                }
+                const frameFiles = [];
+                const framePixels = [];
+                const frameDelays = [];
+                const frameOrder = layer.gif.frameOrder
+                    ? layer.gif.frameOrder.slice()
+                    : frames.map((_, i) => ({ index: i, sourceIndex: i }));
+
+                for (let i = 0; i < frames.length; i++) {
+                    const frame = frames[i];
+                    const key = `${layer.id}.${i}.rgba`;
                     const bytes = i === activeFrame && layer.ctx
                         ? layer.ctx.getImageData(0, 0, layer.width, layer.height).data : frame.rgba;
-                    if (bytes.length !== layer.width * layer.height * 4) throw new Error('GIF frame dimensions changed');
-                    let binary = '';
-                    for (let j = 0; j < bytes.length; j += 32768) {
-                        binary += String.fromCharCode(...bytes.subarray(j, j + 32768));
+                    if (bytes && bytes.length !== layer.width * layer.height * 4) {
+                        throw new Error('GIF frame dimensions changed');
                     }
-                    assets[key] = btoa(binary);
-                    return key;
-                });
-                record.gif = { activeFrame, loopCount, frameFiles, delaysMs: frames.map(f => f.delayMs) };
+                    if (bytes) {
+                        let binary = '';
+                        for (let j = 0; j < bytes.length; j += 32768) {
+                            binary += String.fromCharCode(...bytes.subarray(j, j + 32768));
+                        }
+                        assets[key] = btoa(binary);
+                        frameFiles.push(key);
+                        const pngKey = `${layer.id}.frame-${i}.png`;
+                        const frameCanvas = this.createCanvas(layer.width, layer.height);
+                        const fctx = frameCanvas.getContext('2d');
+                        if (fctx.createImageData && fctx.putImageData) {
+                            const imgData = fctx.createImageData(layer.width, layer.height);
+                            imgData.data.set(bytes);
+                            fctx.putImageData(imgData, 0, 0);
+                        }
+                        assets[pngKey] = frameCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+                        framePixels.push({ index: i, imageFile: pngKey });
+                    }
+                    const delaySec = Math.max(0.02, Math.min(655.35, (Number(frame.delayMs) || 100) / 1000));
+                    frameDelays.push({ index: i, duration: delaySec });
+                }
+
+                const uniformDelay = frameDelays.length ? frameDelays[0].duration : 0.1;
+                record.gif = {
+                    // Canonical macOS ProjectGIFRecord fields
+                    sourceFile,
+                    selectedFrameIndex: activeFrame,
+                    framePixels,
+                    deletedFrameIndices: layer.gif.deletedFrameIndices || [],
+                    frameOrder,
+                    timing: layer.gif.timing || {
+                        mode: 'Frame delay',
+                        uniformDelay,
+                        frameDelays
+                    },
+                    // Backward-compatible Windows fields
+                    activeFrame,
+                    loopCount,
+                    frameFiles,
+                    delaysMs: frames.map(f => Number(f.delayMs) || 100)
+                };
+                if (layer.gif.geometry) record.gif.geometry = layer.gif.geometry;
             }
             manifest.layers.push(record);
         }
@@ -310,17 +451,24 @@ class ProjectStore {
      * Reconstructs an in-memory project from native Rust `comp_load` `{ manifest, assets }`.
      */
     static async reconstructFromManifest(manifest, assets = {}) {
-        const width = manifest.dimensions ? manifest.dimensions.width : manifest.width;
-        const height = manifest.dimensions ? manifest.dimensions.height : manifest.height;
+        const version = typeof manifest.version === 'number' ? manifest.version : parseInt(manifest.version, 10);
+        if (!this.isSupportedVersion(version)) {
+            throw new Error(`Unsupported project format version: ${manifest.version}. This app supports versions 1–25 and 27.`);
+        }
+        const width = manifest.width ?? manifest.dimensions?.width;
+        const height = manifest.height ?? manifest.dimensions?.height;
+        const extraMetadata = this.extractUnknownFields(manifest, this.KNOWN_MANIFEST_KEYS);
         const project = {
-            uuid: manifest.uuid || manifest.documentID || this.generateUUID(),
-            version: manifest.version,
+            uuid: manifest.documentID || manifest.uuid || this.generateUUID(),
+            version,
             width,
             height,
             resolution: manifest.resolution || 72,
-            activeLayerId: manifest.activeLayerUUID || manifest.activeLayerID,
+            activeLayerId: manifest.activeLayerID || manifest.activeLayerUUID || null,
             guides: { horizontal: [], vertical: [] },
-            layers: []
+            layers: [],
+            extraMetadata,
+            hasUnsupportedMetadata: !!extraMetadata
         };
         if (Array.isArray(manifest.guides)) {
             for (const g of manifest.guides) {
@@ -330,25 +478,29 @@ class ProjectStore {
         }
         const readFrame = key => assets[key];
         for (const record of manifest.layers || []) {
-            const t = record.transform || {};
-            const layerWidth = t.width || project.width;
-            const layerHeight = t.height || project.height;
+            const tr = this.resolveTransform(record.transform, project.width, project.height);
+            const layerExtra = this.extractUnknownFields(record, this.KNOWN_LAYER_KEYS);
+            if (layerExtra || (typeof record.imageFile === 'string' && record.imageFile.toLowerCase().endsWith('.exr'))) {
+                project.hasUnsupportedMetadata = true;
+            }
             const layer = {
-                id: record.uuid || record.id,
+                id: record.id || record.uuid,
                 name: record.name,
-                visible: record.visible !== undefined ? record.visible : (record.isVisible !== false),
+                visible: record.isVisible !== undefined ? record.isVisible : (record.visible !== false),
                 opacity: record.opacity !== undefined ? record.opacity : 1.0,
                 blendMode: record.blendMode || "Normal",
-                x: t.x !== undefined ? t.x : 0,
-                y: t.y !== undefined ? t.y : 0,
-                width: layerWidth,
-                height: layerHeight,
-                rotation: t.rotation || 0,
-                flipX: !!t.flipX,
-                flipY: !!t.flipY,
+                x: tr.x,
+                y: tr.y,
+                width: tr.width,
+                height: tr.height,
+                rotation: tr.rotation,
+                flipX: tr.flipX,
+                flipY: tr.flipY,
+                sampling: tr.sampling,
                 isGroup: !!record.isGroup,
                 parentId: record.parentID || record.parentId || null,
                 maskSourceId: record.maskSourceID || record.maskSourceId || null,
+                imageFile: record.imageFile || null,
                 hasMask: !!record.maskFile,
                 maskEnabled: record.maskEnabled !== false,
                 maskLinked: record.maskLinked !== false,
@@ -357,7 +509,8 @@ class ProjectStore {
                 shape: record.shape || null,
                 shapeType: record.shape ? record.shape.kind : null,
                 shapeCornerRadius: record.shape ? (record.shape.cornerRadius || 0) : 0,
-                effects: record.effects || null
+                effects: record.effects || null,
+                _extra: layerExtra
             };
             if (record.text) {
                 layer.liveText = {
@@ -367,7 +520,9 @@ class ProjectStore {
                     alignment: record.text.alignment || 'left',
                     tracking: record.text.tracking || 0,
                     leading: record.text.leading || 0,
-                    boxSize: record.text.boxSize || null
+                    boxSize: record.text.boxSize || null,
+                    colorRuns: record.text.colorRuns || null,
+                    fontRuns: record.text.fontRuns || null
                 };
             }
             if (record.imageFile && assets[record.imageFile]) {
@@ -403,19 +558,72 @@ class ProjectStore {
         if (record.gif) {
             const gif = record.gif;
             const frames = [];
-            for (const key of gif.frameFiles || []) {
-                const data = await readFrame(key);
-                if (!data) throw new Error('Missing GIF frame');
-                const raw = atob(data);
-                if (raw.length !== layer.width * layer.height * 4) throw new Error('Invalid GIF frame size');
-                const rgba = new Uint8ClampedArray(raw.length);
-                for (let i = 0; i < raw.length; i++) rgba[i] = raw.charCodeAt(i);
-                frames.push({ rgba, delayMs: Number(gif.delaysMs?.[frames.length]) || 100 });
+            const delayMap = new Map();
+            if (gif.timing && Array.isArray(gif.timing.frameDelays)) {
+                for (const d of gif.timing.frameDelays) {
+                    delayMap.set(d.index, Math.round(Number(d.duration) * 1000));
+                }
+            }
+            const uniformDelayMs = gif.timing && Number.isFinite(gif.timing.uniformDelay)
+                ? Math.round(gif.timing.uniformDelay * 1000)
+                : 100;
+
+            if (Array.isArray(gif.frameFiles) && gif.frameFiles.length > 0) {
+                for (let idx = 0; idx < gif.frameFiles.length; idx++) {
+                    const key = gif.frameFiles[idx];
+                    const data = await readFrame(key);
+                    if (!data) throw new Error('Missing GIF frame');
+                    const raw = atob(data);
+                    if (raw.length !== layer.width * layer.height * 4) throw new Error('Invalid GIF frame size');
+                    const rgba = new Uint8ClampedArray(raw.length);
+                    for (let i = 0; i < raw.length; i++) rgba[i] = raw.charCodeAt(i);
+                    const delayMs = Number(gif.delaysMs?.[idx]) || delayMap.get(idx) || uniformDelayMs;
+                    frames.push({ rgba, delayMs });
+                }
+            } else if (Array.isArray(gif.framePixels) && gif.framePixels.length > 0) {
+                // macOS ProjectGIFRecord format: framePixels [{ index, imageFile }] + optional frameOrder/timing
+                const orderedEntries = Array.isArray(gif.frameOrder) && gif.frameOrder.length > 0
+                    ? gif.frameOrder.map(ref => ({
+                        index: ref.index,
+                        rec: gif.framePixels.find(fp => fp.index === ref.index || fp.index === ref.sourceIndex)
+                    }))
+                    : gif.framePixels.map(rec => ({ index: rec.index, rec }));
+
+                for (const item of orderedEntries) {
+                    const delayMs = delayMap.get(item.index) || uniformDelayMs;
+                    if (item.rec && item.rec.imageFile) {
+                        const data = await readFrame(item.rec.imageFile);
+                        if (data) {
+                            const img = await this.loadImage(`data:image/png;base64,${data}`);
+                            const c = this.createCanvas(layer.width, layer.height);
+                            const cctx = c.getContext('2d');
+                            cctx.drawImage(img, 0, 0, layer.width, layer.height);
+                            frames.push({ rgba: cctx.getImageData(0, 0, layer.width, layer.height).data, delayMs });
+                            continue;
+                        }
+                    }
+                    if (layer.ctx) {
+                        frames.push({ rgba: new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data), delayMs });
+                    }
+                }
+            }
+
+            let sourceBytesBase64 = null;
+            if (gif.sourceFile) {
+                sourceBytesBase64 = (await readFrame(gif.sourceFile)) || null;
             }
             if (!frames.length && layer.ctx) {
-                frames.push({ rgba: layer.ctx.getImageData(0, 0, layer.width, layer.height).data, delayMs: 100 });
+                frames.push({ rgba: layer.ctx.getImageData(0, 0, layer.width, layer.height).data, delayMs: uniformDelayMs });
             }
-            if (frames.length) layer.gif = { ...gif, frames, activeFrame: Math.min(frames.length - 1, Math.max(0, gif.activeFrame | 0)) };
+            if (frames.length) {
+                const rawActive = gif.selectedFrameIndex !== undefined ? gif.selectedFrameIndex : (gif.activeFrame | 0);
+                layer.gif = {
+                    ...gif,
+                    sourceBytesBase64,
+                    frames,
+                    activeFrame: Math.min(frames.length - 1, Math.max(0, rawActive))
+                };
+            }
         }
     }
 

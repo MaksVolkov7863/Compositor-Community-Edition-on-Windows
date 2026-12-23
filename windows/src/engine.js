@@ -27,7 +27,8 @@ const {
     invertMask,
     maskBounds,
     featherMask,
-    growMask
+    growMask,
+    DocumentOperationQueue
 } = loadEngineSubmodules();
 
 // The renderer runs with contextIsolation and without nodeIntegration, so there is no
@@ -103,6 +104,11 @@ class CompositorEngine {
         this.overlayCtx = overlayElement.getContext('2d');
 
         // Document Properties
+        this.documentUUID = null;
+        this.sourceVersion = null;
+        this.extraMetadata = null;
+        this.hasUnsupportedMetadata = false;
+        this.opQueue = typeof DocumentOperationQueue === 'function' ? new DocumentOperationQueue() : null;
         this.width = 1200;
         this.height = 800;
         this.resolution = 72;
@@ -1536,26 +1542,65 @@ class CompositorEngine {
         return null;
     }
 
-    _applyRustPixelOp(layer, historyLabel, fn) {
+    _ensureOpQueue() {
+        if (!this.opQueue && typeof DocumentOperationQueue === 'function') {
+            this.opQueue = new DocumentOperationQueue();
+        }
+        return this.opQueue;
+    }
+
+    async flushPendingOperations() {
+        if (this.opQueue) {
+            await this.opQueue.flush();
+        }
+        if (this.nativeRaster?.queue) {
+            await this.nativeRaster.queue;
+        }
+    }
+
+    _applyRustPixelOp(layer, historyLabel, fn, options = {}) {
         const rust = this._rustBackend();
-        if (!rust || !layer || !layer.ctx) return false;
+        const targetCtx = options.targetMask ? layer?.maskCtx : layer?.ctx;
+        if (!rust || !layer || !targetCtx) return false;
+        const opQueue = this._ensureOpQueue();
         this._filterQueues ??= new WeakMap();
-        const queue = this._filterQueues.get(layer) || Promise.resolve();
-        const task = queue.then(async () => {
+        const runTask = async (ctx = null) => {
+            if (ctx && (ctx.isStale() || this.opQueue !== opQueue)) {
+                return;
+            }
             if (!this.layers.includes(layer)) return;
             const revision = this.history[this.historyIndex];
-            const image = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-            const output = await fn(rust, image.data);
-            if (!this.layers.includes(layer) || this.history[this.historyIndex] !== revision) {
-                this.notifyStatus('Filter cancelled because the document changed.');
+            const image = targetCtx.getImageData(0, 0, layer.width, layer.height);
+            const output = await fn(rust, image.data, ctx);
+            if ((ctx && (ctx.isStale() || this.opQueue !== opQueue)) ||
+                !this.layers.includes(layer) ||
+                this.history[this.historyIndex] !== revision) {
+                if (this.opQueue === opQueue) {
+                    this.notifyStatus(`${historyLabel} cancelled because the document changed.`);
+                }
                 return;
             }
             if (output?.length !== image.data.length) throw new Error('Invalid filter output');
             image.data.set(output);
-            layer.ctx.putImageData(image, 0, 0);
-            this.recordHistory(historyLabel);
+            targetCtx.putImageData(image, 0, 0);
+            if (options.recordHistory !== false) {
+                this.recordHistory(historyLabel);
+            }
             this.render();
-        }).catch(error => this.notifyStatus(historyLabel + ' failed: ' + error));
+            if (options.onApplied) options.onApplied();
+        };
+
+        const task = (opQueue
+            ? opQueue.enqueue(
+                { layerId: layer.id, baseRevision: this.history[this.historyIndex]?.revision ?? this.historyIndex, label: historyLabel },
+                runTask
+            )
+            : (this._filterQueues.get(layer) || Promise.resolve()).then(() => runTask(null))
+        ).catch(error => {
+            if (this.opQueue === opQueue) {
+                this.notifyStatus(historyLabel + ' failed: ' + error);
+            }
+        });
         this._filterQueues.set(layer, task);
         return true;
     }

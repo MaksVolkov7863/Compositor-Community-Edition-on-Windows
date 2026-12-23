@@ -1412,6 +1412,7 @@
     <script src="engine/layer-effects.js"></script>
     <script src="engine/units.js"></script>
     <script src="engine/selection-mask.js"></script>
+    <script src="engine/operation-queue.js"></script>
     <script src="layout-grid.js"></script>
     <script src="curves.js"></script>
     <script src="native-raster.js"></script>
@@ -3237,6 +3238,10 @@
         }
 
         function loadProjectIntoEngine(project) {
+            engine.documentUUID = project.uuid || null;
+            engine.sourceVersion = project.version || null;
+            engine.extraMetadata = project.extraMetadata || null;
+            engine.hasUnsupportedMetadata = !!project.hasUnsupportedMetadata;
             engine.width = project.width;
             engine.height = project.height;
             engine.resolution = project.resolution;
@@ -3255,10 +3260,23 @@
             engine.fitToScreen();
             engine.render();
             engine.notifyUI();
+            if (engine.hasUnsupportedMetadata) {
+                engine.notifyStatus('Loaded project with extended macOS metadata — Save will prompt for a copy to protect the original.');
+            }
         }
 
         async function handleSaveProject(saveAs = false) {
+            if (typeof engine.flushPendingOperations === 'function') {
+                await engine.flushPendingOperations();
+            }
+            if (!engine.documentUUID) {
+                engine.documentUUID = ProjectStore.generateUUID();
+            }
             const projectSnapshot = {
+                uuid: engine.documentUUID,
+                sourceVersion: engine.sourceVersion,
+                extraMetadata: engine.extraMetadata,
+                hasUnsupportedMetadata: engine.hasUnsupportedMetadata,
                 width: engine.width,
                 height: engine.height,
                 resolution: engine.resolution,
@@ -3270,6 +3288,14 @@
             if (window.electronAPI) {
                 const tab = DocumentTabs.active;
                 let filePath = !saveAs && tab && tab.filePath && extensionOf(tab.filePath) === 'comp' ? tab.filePath : null;
+                if (filePath && ProjectStore.hasUnsupportedMetadata(projectSnapshot)) {
+                    const proceed = typeof window.confirm === 'function'
+                        ? window.confirm('This project contains extended macOS metadata or unsupported layer assets. Save as a separate copy instead of overwriting the original?')
+                        : true;
+                    if (proceed) {
+                        filePath = null;
+                    }
+                }
                 if (!filePath) {
                     const title = tab ? tab.title.replace(/\.[^.]+$/, '') : 'Artwork';
                     const saveRes = await window.electronAPI.saveFileDialog({

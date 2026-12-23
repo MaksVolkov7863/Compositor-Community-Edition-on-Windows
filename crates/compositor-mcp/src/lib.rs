@@ -287,8 +287,8 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                 color_space: "sRGB".to_string(),
                 uuid: "00000000-0000-4000-8000-000000000000".to_string(),
                 dimensions: Some(CompDimensions { width, height }),
-                width: None,
-                height: None,
+                width: Some(width),
+                height: Some(height),
                 resolution: 72.0,
                 active_layer_uuid: Some(layer_id.clone()),
                 guides: None,
@@ -299,6 +299,8 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                     opacity: 1.0,
                     blend_mode: "Normal".to_string(),
                     transform: Some(CompLayerTransform {
+                        origin: Some([0.0, 0.0]),
+                        size: Some([width as f64, height as f64]),
                         x: 0.0,
                         y: 0.0,
                         width: width as f64,
@@ -306,23 +308,12 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                         rotation: 0.0,
                         flip_x: false,
                         flip_y: false,
+                        sampling: Some("High quality".to_string()),
                     }),
-                    is_group: None,
-                    parent_id: None,
-                    mask_source_id: None,
                     image_file: Some(image_file.clone()),
-                    mask_file: None,
-                    mask_enabled: None,
-                    mask_linked: None,
-                    mask_placement: None,
-                    adjustment: None,
-                    shape: None,
-                    text: None,
-                    effects: None,
-                    filter_layer_settings: None,
-                    gif: None,
-                    movie: None,
+                    ..Default::default()
                 }],
+                ..Default::default()
             };
 
             let mut assets = HashMap::new();

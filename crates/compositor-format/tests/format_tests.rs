@@ -50,23 +50,12 @@ fn test_comp_roundtrip_with_png_asset() {
                 rotation: 0.0,
                 flip_x: false,
                 flip_y: false,
+                ..Default::default()
             }),
-            is_group: None,
-            parent_id: None,
-            mask_source_id: None,
             image_file: Some(format!("{layer_id}.png")),
-            mask_file: None,
-            mask_enabled: None,
-            mask_linked: None,
-            mask_placement: None,
-            adjustment: None,
-            shape: None,
-            text: None,
-            effects: None,
-            filter_layer_settings: None,
-            gif: None,
-            movie: None,
+            ..Default::default()
         }],
+        ..Default::default()
     };
 
     let mut assets = HashMap::new();
@@ -80,6 +69,30 @@ fn test_comp_roundtrip_with_png_asset() {
     assert_eq!(loaded.manifest.canvas_dimensions(), Some((2, 2)));
     assert_eq!(loaded.manifest.layers.len(), 1);
     assert_eq!(loaded.assets.get(&format!("{layer_id}.png")), Some(&png));
+
+    // Verify canonical macOS Swift keys are written in manifest.json
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip_bytes)).unwrap();
+    let mut manifest_json = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("manifest.json").unwrap(),
+        &mut manifest_json,
+    )
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&manifest_json).unwrap();
+    assert_eq!(v["documentID"], "00000000-0000-4000-8000-000000000001");
+    assert_eq!(v["width"], 2);
+    assert_eq!(v["height"], 2);
+    assert_eq!(v["activeLayerID"], layer_id);
+    assert_eq!(v["layers"][0]["id"], layer_id);
+    assert_eq!(v["layers"][0]["isVisible"], true);
+    assert_eq!(
+        v["layers"][0]["transform"]["origin"],
+        serde_json::json!([0.0, 0.0])
+    );
+    assert_eq!(
+        v["layers"][0]["transform"]["size"],
+        serde_json::json!([2.0, 2.0])
+    );
 }
 
 #[test]
@@ -99,10 +112,17 @@ fn test_comp_rejects_path_traversal_and_bad_version() {
         active_layer_uuid: None,
         guides: None,
         layers: vec![],
+        ..Default::default()
     };
     assert!(bad.validate().is_err());
 
+    bad.version = 26;
+    assert!(bad.validate().is_err());
+
     bad.version = 25;
+    assert!(bad.validate().is_ok());
+
+    bad.version = 27;
     assert!(bad.validate().is_ok());
 
     bad.version = 9;
@@ -112,24 +132,94 @@ fn test_comp_rejects_path_traversal_and_bad_version() {
         visible: true,
         opacity: 1.0,
         blend_mode: "Normal".into(),
-        transform: None,
-        is_group: None,
-        parent_id: None,
-        mask_source_id: None,
         image_file: Some("../secret.png".into()),
-        mask_file: None,
-        mask_enabled: None,
-        mask_linked: None,
-        mask_placement: None,
-        adjustment: None,
-        shape: None,
-        text: None,
-        effects: None,
-        filter_layer_settings: None,
-        gif: None,
-        movie: None,
+        ..Default::default()
     });
     assert!(bad.validate().is_err());
+}
+
+#[test]
+fn test_comp_preserves_unknown_fields_and_loads_macos_directory_package() {
+    let png = encode_png(&[10, 20, 30, 255], 1, 1).expect("encode png");
+    let raw_manifest = serde_json::json!({
+        "format": COMP_FORMAT_ID,
+        "version": 27,
+        "colorSpace": "sRGB",
+        "documentID": "0C5E7A91-3B2D-4F6A-8E1C-9D0B7A6F5E4D",
+        "width": 1,
+        "height": 1,
+        "resolution": 72,
+        "activeLayerID": "6F1D3C2A-0B7E-4E8A-9C4D-2A1B3C4D5E6F",
+        "futureMacFlag": { "enabled": true },
+        "layers": [{
+            "id": "6F1D3C2A-0B7E-4E8A-9C4D-2A1B3C4D5E6F",
+            "name": "Hidden Layer",
+            "isVisible": false,
+            "opacity": 0.5,
+            "blendMode": "Normal",
+            "imageFile": "6F1D3C2A-0B7E-4E8A-9C4D-2A1B3C4D5E6F.png",
+            "futureLayerTag": "keep-me",
+            "transform": {
+                "origin": [5.0, 6.0],
+                "size": [1.0, 1.0],
+                "rotation": 0.0,
+                "flipX": false,
+                "flipY": false,
+                "sampling": "Nearest"
+            }
+        }]
+    });
+
+    let dir =
+        std::env::temp_dir().join(format!("compositor-macos-pkg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&raw_manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("images")
+            .join("6F1D3C2A-0B7E-4E8A-9C4D-2A1B3C4D5E6F.png"),
+        &png,
+    )
+    .unwrap();
+
+    let loaded = CompPackage::load(&dir).expect("load macOS directory package");
+    assert_eq!(loaded.manifest.version, 27);
+    assert!(loaded.manifest.has_unknown_metadata());
+    assert!(!loaded.manifest.layers[0].visible);
+    assert_eq!(
+        loaded.manifest.layers[0]
+            .transform
+            .as_ref()
+            .unwrap()
+            .resolved_origin(),
+        [5.0, 6.0]
+    );
+
+    // Save to ZIP file twice to verify atomic overwrite + unknown field preservation
+    let zip_path = std::env::temp_dir().join(format!(
+        "compositor-atomic-overwrite-{}.comp",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&zip_path);
+    CompPackage::save(&zip_path, &loaded).expect("first atomic save");
+    CompPackage::save(&zip_path, &loaded).expect("second atomic overwrite");
+    let reloaded = CompPackage::load(&zip_path).expect("reload saved zip");
+    assert!(reloaded.manifest.has_unknown_metadata());
+    assert_eq!(
+        reloaded.manifest.extra.get("futureMacFlag"),
+        Some(&serde_json::json!({ "enabled": true }))
+    );
+    assert_eq!(
+        reloaded.manifest.layers[0].extra.get("futureLayerTag"),
+        Some(&serde_json::json!("keep-me"))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&zip_path);
 }
 
 #[test]

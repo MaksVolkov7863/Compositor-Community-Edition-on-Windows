@@ -9,6 +9,7 @@ const { normalizeRotation, snappedResize, cropLayerToCanvas } = require('./trans
 const { validateOuterGlow, validateInnerGlow, validateColorOverlay } = require('./layer-effects');
 const { unitToPixels, pixelsToUnitText } = require('./units');
 const { rasterizePolygon, invertMask, maskBounds, featherMask, growMask } = require('./selection-mask');
+const DocumentOperationQueue = require('./operation-queue');
 
 module.exports = {
     createMockCanvas,
@@ -33,5 +34,6 @@ module.exports = {
     invertMask,
     maskBounds,
     featherMask,
-    growMask
+    growMask,
+    DocumentOperationQueue
 };

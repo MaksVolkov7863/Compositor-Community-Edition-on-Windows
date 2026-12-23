@@ -11,9 +11,15 @@ use zip::write::SimpleFileOptions;
 pub const COMP_FORMAT_ID: &str = "com.compositor.project";
 pub const MIN_COMP_VERSION: u32 = 1;
 pub const MAX_COMP_VERSION: u32 = 25;
+pub const GIF_BUILD_COMP_VERSION: u32 = 27;
 pub const DEFAULT_SAVE_VERSION: u32 = 9;
 pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LAYERS: usize = 10_000;
+
+/// Returns true for every manifest version accepted by macOS Compositor (1–25 and 27).
+pub fn is_supported_version(version: u32) -> bool {
+    (MIN_COMP_VERSION..=MAX_COMP_VERSION).contains(&version) || version == GIF_BUILD_COMP_VERSION
+}
 
 #[derive(Error, Debug)]
 pub enum FormatError {
@@ -47,8 +53,12 @@ pub struct CompGuide {
     pub position: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CompLayerTransform {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
     #[serde(default)]
     pub x: f64,
     #[serde(default)]
@@ -63,14 +73,50 @@ pub struct CompLayerTransform {
     pub flip_x: bool,
     #[serde(rename = "flipY", default)]
     pub flip_y: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampling: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl CompLayerTransform {
+    /// Returns `[x, y]` from canonical macOS `origin` or legacy `x`/`y`.
+    pub fn resolved_origin(&self) -> [f64; 2] {
+        self.origin.unwrap_or([self.x, self.y])
+    }
+
+    /// Returns `[width, height]` from canonical macOS `size` or legacy `width`/`height`.
+    pub fn resolved_size(&self) -> [f64; 2] {
+        self.size.unwrap_or([self.width, self.height])
+    }
+
+    /// Returns a copy with canonical macOS `origin`/`size`/`sampling` synchronized with `x`/`y`/`width`/`height`.
+    pub fn canonicalized(&self) -> Self {
+        let origin = self.resolved_origin();
+        let size = self.resolved_size();
+        Self {
+            origin: Some(origin),
+            size: Some(size),
+            x: origin[0],
+            y: origin[1],
+            width: size[0],
+            height: size[1],
+            rotation: self.rotation,
+            flip_x: self.flip_x,
+            flip_y: self.flip_y,
+            sampling: Some(
+                self.sampling
+                    .clone()
+                    .unwrap_or_else(|| "High quality".to_string()),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CompLayerRecord {
-    #[serde(alias = "id")]
+    #[serde(rename = "id", alias = "uuid")]
     pub uuid: String,
     pub name: String,
-    #[serde(alias = "isVisible", default = "default_true")]
+    #[serde(rename = "isVisible", alias = "visible", default = "default_true")]
     pub visible: bool,
     #[serde(default = "default_opacity")]
     pub opacity: f64,
@@ -119,6 +165,9 @@ pub struct CompLayerRecord {
     pub gif: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub movie: Option<Value>,
+    /// Preserves any unrecognized macOS/future fields across load -> save round-trips.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 fn default_true() -> bool {
@@ -141,13 +190,13 @@ fn default_resolution() -> f64 {
     72.0
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CompManifest {
     pub format: String,
     pub version: u32,
     #[serde(rename = "colorSpace", default = "default_color_space")]
     pub color_space: String,
-    #[serde(alias = "documentID", default)]
+    #[serde(rename = "documentID", alias = "uuid", default)]
     pub uuid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<CompDimensions>,
@@ -158,8 +207,8 @@ pub struct CompManifest {
     #[serde(default = "default_resolution")]
     pub resolution: f64,
     #[serde(
-        rename = "activeLayerUUID",
-        alias = "activeLayerID",
+        rename = "activeLayerID",
+        alias = "activeLayerUUID",
         skip_serializing_if = "Option::is_none"
     )]
     pub active_layer_uuid: Option<String>,
@@ -167,22 +216,59 @@ pub struct CompManifest {
     pub guides: Option<Vec<CompGuide>>,
     #[serde(default)]
     pub layers: Vec<CompLayerRecord>,
+    /// Preserves unrecognized top-level manifest keys so round-trips never silently drop metadata.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl CompManifest {
     pub fn canvas_dimensions(&self) -> Option<(u32, u32)> {
-        if let Some(d) = &self.dimensions {
-            Some((d.width, d.height))
+        if let (Some(w), Some(h)) = (self.width, self.height) {
+            Some((w, h))
         } else {
-            Some((self.width?, self.height?))
+            self.dimensions.as_ref().map(|d| (d.width, d.height))
         }
+    }
+
+    /// Returns true if the manifest or any layer carries unrecognized keys or EXR assets that
+    /// this build cannot fully re-author, signalling the UI to guard against destructive overwrites.
+    pub fn has_unknown_metadata(&self) -> bool {
+        if !self.extra.is_empty() {
+            return true;
+        }
+        self.layers.iter().any(|l| {
+            !l.extra.is_empty()
+                || l.image_file
+                    .as_deref()
+                    .is_some_and(|f| f.to_ascii_lowercase().ends_with(".exr"))
+        })
+    }
+
+    /// Returns a normalized copy with canonical macOS Swift top-level `width`/`height`
+    /// and per-layer `transform.origin`/`transform.size` populated.
+    pub fn canonicalized(&self) -> Self {
+        let mut out = self.clone();
+        if let Some((w, h)) = self.canvas_dimensions() {
+            out.width = Some(w);
+            out.height = Some(h);
+            out.dimensions = Some(CompDimensions {
+                width: w,
+                height: h,
+            });
+        }
+        for layer in &mut out.layers {
+            if let Some(t) = &layer.transform {
+                layer.transform = Some(t.canonicalized());
+            }
+        }
+        out
     }
 
     pub fn validate(&self) -> Result<(), FormatError> {
         if self.format != COMP_FORMAT_ID {
             return Err(FormatError::InvalidFormat(self.format.clone()));
         }
-        if self.version < MIN_COMP_VERSION || self.version > MAX_COMP_VERSION {
+        if !is_supported_version(self.version) {
             return Err(FormatError::UnsupportedVersion(self.version));
         }
         let (w, h) = self
@@ -303,7 +389,8 @@ impl CompPackage {
     pub const CURRENT_VERSION: u32 = DEFAULT_SAVE_VERSION;
 
     pub fn save_to_bytes(doc: &CompDocument) -> Result<Vec<u8>, FormatError> {
-        doc.manifest.validate()?;
+        let canonical = doc.manifest.canonicalized();
+        canonical.validate()?;
 
         let mut cursor = Cursor::new(Vec::new());
         {
@@ -312,7 +399,7 @@ impl CompPackage {
                 SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
             zip.start_file("manifest.json", options)?;
-            let json_bytes = serde_json::to_vec_pretty(&doc.manifest)?;
+            let json_bytes = serde_json::to_vec_pretty(&canonical)?;
             if json_bytes.len() > MAX_MANIFEST_BYTES {
                 return Err(FormatError::Validation("Manifest too large".into()));
             }
@@ -343,18 +430,70 @@ impl CompPackage {
         Ok(cursor.into_inner())
     }
 
+    /// Writes the `.comp` archive to a unique sibling temp file, fsyncs, verifies by
+    /// decoding the written file back, and atomically replaces `path` without risking
+    /// truncation of an existing project.
     pub fn save(path: impl AsRef<Path>, doc: &CompDocument) -> Result<(), FormatError> {
         let bytes = Self::save_to_bytes(doc)?;
         let path = path.as_ref();
-        // Atomic write via sibling temp file when possible
-        let tmp_path = path.with_extension("comp.tmp");
-        {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project.comp");
+        let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{stamp}.tmp"));
+
+        let write_result = (|| -> Result<(), FormatError> {
             let mut file = File::create(&tmp_path)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
         }
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
+
+        // Verify the staged archive before touching the live project file.
+        if let Err(err) = Self::load(&tmp_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        // Atomic replace; handle Windows where rename over an existing file returns AlreadyExists.
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => Ok(()),
+            Err(err) if path.exists() => {
+                let bak_path = path.with_file_name(format!(".{file_name}.{pid}.{stamp}.bak"));
+                if let Err(bak_err) = std::fs::rename(path, &bak_path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(FormatError::Io(bak_err));
+                }
+                match std::fs::rename(&tmp_path, path) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&bak_path);
+                        Ok(())
+                    }
+                    Err(replace_err) => {
+                        let _ = std::fs::rename(&bak_path, path);
+                        let _ = std::fs::remove_file(&tmp_path);
+                        Err(FormatError::Io(if replace_err.raw_os_error().is_some() {
+                            replace_err
+                        } else {
+                            err
+                        }))
+                    }
+                }
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                Err(FormatError::Io(err))
+            }
+        }
     }
 
     pub fn load_from_bytes(bytes: &[u8]) -> Result<CompDocument, FormatError> {
@@ -382,7 +521,7 @@ impl CompPackage {
                 continue;
             }
             let name = entry.name().to_string();
-            if name == "manifest.json" {
+            if name == "manifest.json" || name.starts_with("QuickLook/") {
                 continue;
             }
             let key = name.strip_prefix("images/").unwrap_or(&name).to_string();
@@ -402,8 +541,52 @@ impl CompPackage {
         Ok(CompDocument { manifest, assets })
     }
 
+    /// Loads either a ZIP-archived `.comp` file or a macOS directory-package `.comp`.
     pub fn load(path: impl AsRef<Path>) -> Result<CompDocument, FormatError> {
+        let path = path.as_ref();
+        if path.is_dir() {
+            return Self::load_from_directory(path);
+        }
         let bytes = std::fs::read(path)?;
         Self::load_from_bytes(&bytes)
+    }
+
+    fn load_from_directory(dir: &Path) -> Result<CompDocument, FormatError> {
+        let manifest_path = dir.join("manifest.json");
+        let meta = std::fs::metadata(&manifest_path)?;
+        if meta.len() as usize > MAX_MANIFEST_BYTES {
+            return Err(FormatError::Validation(
+                "manifest.json exceeds 4 MiB limit".into(),
+            ));
+        }
+        let content = std::fs::read_to_string(&manifest_path)?;
+        let manifest: CompManifest = serde_json::from_str(&content)?;
+        manifest.validate()?;
+
+        let mut assets = HashMap::new();
+        let mut remaining = 1024 * 1024 * 1024u64;
+        let images_dir = dir.join("images");
+        if images_dir.is_dir() {
+            for entry in std::fs::read_dir(&images_dir)? {
+                let entry = entry?;
+                let file_type = entry.file_type()?;
+                if !file_type.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                validate_asset_filename(&name)?;
+                let len = entry.metadata()?.len();
+                if len > remaining || assets.contains_key(&name) {
+                    return Err(FormatError::Validation("Invalid asset".into()));
+                }
+                let data = std::fs::read(entry.path())?;
+                if data.len() as u64 > remaining {
+                    return Err(FormatError::Validation("Asset budget exceeded".into()));
+                }
+                remaining -= data.len() as u64;
+                assets.insert(name, data);
+            }
+        }
+        Ok(CompDocument { manifest, assets })
     }
 }
