@@ -276,6 +276,9 @@ class CompositorEngine {
         if (active.movie) dup.movie = JSON.parse(JSON.stringify(active.movie));
         if (active.hasMask && active.maskCanvas) {
             this.addMaskToLayer(dup);
+            dup.maskLinked = active.maskLinked !== false;
+            dup.maskPlacement = cloneHistoryValue(active.maskPlacement);
+            dup.maskCtx.clearRect(0, 0, dup.width, dup.height);
             dup.maskCtx.drawImage(active.maskCanvas, 0, 0);
             dup.maskEnabled = active.maskEnabled;
         }
@@ -466,9 +469,45 @@ class CompositorEngine {
         this.notifyUI();
     }
 
+    maskPosition(layer) {
+        const p = layer.maskPlacement;
+        return { x: p?.origin?.[0] ?? p?.x ?? layer.x, y: p?.origin?.[1] ?? p?.y ?? layer.y };
+    }
+
+    shiftMask(layer, dx, dy) {
+        const { x, y } = this.maskPosition(layer);
+        const p = layer.maskPlacement ?? { size: [layer.width, layer.height],
+            rotation: layer.rotation || 0, flipX: !!layer.flipX, flipY: !!layer.flipY, sampling: 'high' };
+        layer.maskPlacement = p.origin || p.x == null
+            ? { ...p, origin: [x + dx, y + dy] }
+            : { ...p, x: x + dx, y: y + dy };
+    }
+
+    toggleMaskLink(layer) {
+        if (!layer?.hasMask) return;
+        layer.maskLinked = layer.maskLinked === false;
+        if (!layer.maskLinked && !layer.maskPlacement) this.shiftMask(layer, 0, 0);
+        this.maskMoveTarget = null;
+        this.recordHistory(layer.maskLinked ? 'Link mask' : 'Unlink mask');
+        this.notifyUI();
+    }
+
+    maskedSurface(layer) {
+        if (!layer.hasMask || !layer.maskEnabled || !layer.maskCanvas) return layer.canvas;
+        const surface = this.createCanvas(layer.width, layer.height);
+        const ctx = surface.getContext('2d');
+        const pos = this.maskPosition(layer);
+        ctx.drawImage(layer.canvas, 0, 0);
+        ctx.globalCompositeOperation = 'destination-in';
+        ctx.drawImage(layer.maskCanvas, pos.x - layer.x, pos.y - layer.y);
+        return surface;
+    }
+
     addMaskToLayer(layer) {
         if (!layer || layer.hasMask) return;
         layer.hasMask = true;
+        layer.maskLinked = true;
+        layer.maskPlacement = null;
         layer.maskCanvas = this.createCanvas(layer.width, layer.height);
         layer.maskCanvas.width = layer.width;
         layer.maskCanvas.height = layer.height;
@@ -511,7 +550,8 @@ class CompositorEngine {
             if (mLayer && mLayer.hasMask && mLayer.maskCanvas) {
                 this.ctx.fillStyle = '#000000';
                 this.ctx.fillRect(0, 0, this.width, this.height);
-                this.ctx.drawImage(mLayer.maskCanvas, mLayer.x, mLayer.y);
+                const pos = this.maskPosition(mLayer);
+                this.ctx.drawImage(mLayer.maskCanvas, pos.x, pos.y);
                 this.renderOverlay();
                 return;
             }
@@ -556,6 +596,7 @@ class CompositorEngine {
             this.ctx.scale(layer.flipX ? -1 : 1, layer.flipY ? -1 : 1);
             this.ctx.translate(-cx, -cy);
 
+            const surface = this.maskedSurface(layer);
             // Layer Effects: Outer Glow
             if (layer.effects && layer.effects.outerGlow && layer.effects.outerGlow.enabled !== false) {
                 const og = layer.effects.outerGlow;
@@ -568,26 +609,12 @@ class CompositorEngine {
                     this.ctx.shadowBlur = og.size;
                     this.ctx.shadowOffsetX = 0;
                     this.ctx.shadowOffsetY = 0;
-                    this.ctx.drawImage(layer.canvas, layer.x, layer.y);
+                    this.ctx.drawImage(surface, layer.x, layer.y);
                     this.ctx.restore();
                 }
             }
 
-            if (layer.hasMask && layer.maskEnabled && layer.maskCanvas) {
-                // Render layer with mask
-                const tempCanvas = this.createCanvas(layer.width, layer.height);
-                tempCanvas.width = layer.width;
-                tempCanvas.height = layer.height;
-                const tempCtx = tempCanvas.getContext('2d');
-
-                tempCtx.drawImage(layer.canvas, 0, 0);
-                tempCtx.globalCompositeOperation = 'destination-in';
-                tempCtx.drawImage(layer.maskCanvas, 0, 0);
-
-                this.ctx.drawImage(tempCanvas, layer.x, layer.y);
-            } else {
-                this.ctx.drawImage(layer.canvas, layer.x, layer.y);
-            }
+            this.ctx.drawImage(surface, layer.x, layer.y);
 
             // Layer Effects: Inner Glow
             if (layer.effects && layer.effects.innerGlow && layer.effects.innerGlow.enabled !== false) {
@@ -607,11 +634,11 @@ class CompositorEngine {
 
                     igCtx.globalCompositeOperation = 'destination-out';
                     igCtx.filter = `blur(${ig.size}px)`;
-                    igCtx.drawImage(layer.canvas, 0, 0);
+                    igCtx.drawImage(surface, 0, 0);
 
                     igCtx.filter = 'none';
                     igCtx.globalCompositeOperation = 'destination-in';
-                    igCtx.drawImage(layer.canvas, 0, 0);
+                    igCtx.drawImage(surface, 0, 0);
 
                     this.ctx.drawImage(igCanvas, layer.x, layer.y);
                 }
@@ -635,7 +662,7 @@ class CompositorEngine {
                     coCtx.fillRect(0, 0, layer.width, layer.height);
 
                     coCtx.globalCompositeOperation = 'destination-in';
-                    coCtx.drawImage(layer.canvas, 0, 0);
+                    coCtx.drawImage(surface, 0, 0);
 
                     this.ctx.save();
                     if (co.blendMode) {
@@ -794,6 +821,7 @@ class CompositorEngine {
 
         switch (this.currentTool) {
             case 'move':
+                if (activeLayer && this.maskMoveTarget === activeLayer && activeLayer.maskLinked === false) break;
                 if (alt && activeLayer) {
                     // Alt+drag duplicates layer
                     this.duplicateLayer();
@@ -886,6 +914,16 @@ class CompositorEngine {
         switch (this.currentTool) {
             case 'move':
                 if (activeLayer) {
+                    if (activeLayer.maskLinked === false && this.maskMoveTarget === activeLayer) {
+                        this.shiftMask(activeLayer, dx, dy);
+                        this.render();
+                        break;
+                    }
+                    if (activeLayer.hasMask && activeLayer.maskLinked === false && !activeLayer.maskPlacement) {
+                        this.shiftMask(activeLayer, 0, 0);
+                    } else if (activeLayer.maskLinked !== false && activeLayer.maskPlacement) {
+                        this.shiftMask(activeLayer, dx, dy);
+                    }
                     activeLayer.x += dx;
                     activeLayer.y += dy;
                     this.updateTransformBox();
@@ -1015,7 +1053,7 @@ class CompositorEngine {
                 break;
 
             case 'move':
-                this.recordHistory('Move layer');
+                this.recordHistory(this.maskMoveTarget === this.getActiveLayer() ? 'Move mask' : 'Move layer');
                 break;
 
             case 'gradient':
@@ -1977,7 +2015,7 @@ class CompositorEngine {
             compCtx.save();
             compCtx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
             compCtx.globalCompositeOperation = this.mapBlendMode(layer.blendMode);
-            compCtx.drawImage(layer.canvas, layer.x, layer.y);
+            compCtx.drawImage(this.maskedSurface(layer), layer.x, layer.y);
             compCtx.restore();
         }
 
@@ -2317,6 +2355,8 @@ class CompositorEngine {
                     maskCanvas: maskCopy,
                     maskCtx: maskCopy ? maskCopy.getContext('2d', { willReadFrequently: true }) : null,
                     maskEnabled: l.maskEnabled,
+                    maskLinked: l.maskLinked !== false,
+                    maskPlacement: cloneHistoryValue(l.maskPlacement),
                     maskSourceId: l.maskSourceId,
                     liveText: l.liveText ? JSON.parse(JSON.stringify(l.liveText)) : null,
                     shapeType: l.shapeType || null,
@@ -4259,7 +4299,10 @@ class CompositorEngine {
         const out = outData.data;
         let maskData = null;
         if (layer.hasMask && layer.maskEnabled && layer.maskCanvas) {
-            maskData = layer.maskCanvas.getContext('2d').getImageData(0, 0, Math.min(w, layer.maskCanvas.width), Math.min(h, layer.maskCanvas.height)).data;
+            const pos = this.maskPosition(layer);
+            const maskCtx = this.createCanvas(w, h).getContext('2d');
+            maskCtx.drawImage(layer.maskCanvas, pos.x, pos.y);
+            maskData = maskCtx.getImageData(0, 0, w, h).data;
         }
         for (let i = 0; i < out.length; i += 4) {
             const m = maskData ? (maskData[i] / 255) : 1.0;
@@ -5004,6 +5047,8 @@ class CompositorEngine {
         layer.maskCanvas = maskCanvas;
         layer.maskCtx = maskCtx;
         layer.hasMask = true;
+        layer.maskLinked = true;
+        layer.maskPlacement = null;
         layer.maskEnabled = true;
 
         this.recordHistory('Remove Background');
@@ -5138,7 +5183,7 @@ class CompositorEngine {
             compCtx.save();
             compCtx.globalAlpha = layer.opacity !== undefined ? layer.opacity : 1.0;
             compCtx.globalCompositeOperation = this.mapBlendMode(layer.blendMode);
-            compCtx.drawImage(layer.canvas, layer.x, layer.y);
+            compCtx.drawImage(this.maskedSurface(layer), layer.x, layer.y);
             compCtx.restore();
         }
         const clipCanvas = this.createCanvas(bounds.width, bounds.height);

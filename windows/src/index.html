@@ -1568,6 +1568,7 @@
         function setTool(toolName) {
             cursorManager.setTool(toolName);
             applyToolCursor();
+            engine.maskMoveTarget = null;
             engine.currentTool = toolName;
             renderToolOptions();
             engine.renderOverlay();
@@ -1723,6 +1724,7 @@
                 const item = document.createElement('div');
                 item.className = 'layer-item' + (layer.id === engine.activeLayerId ? ' active' : '');
                 item.onclick = (e) => {
+                    engine.maskMoveTarget = null;
                     engine.activeLayerId = layer.id;
                     engine.notifyUI();
                     engine.updateTransformBox();
@@ -1764,6 +1766,32 @@
                 item.appendChild(visBtn);
                 item.appendChild(thumb);
                 item.appendChild(info);
+                if (layer.hasMask) {
+                    const control = (label, title, action) => {
+                        const button = document.createElement('button');
+                        button.className = 'layer-vis-btn';
+                        button.textContent = label;
+                        button.title = title;
+                        button.setAttribute('aria-label', title);
+                        button.onclick = event => {
+                            event.stopPropagation();
+                            engine.activeLayerId = layer.id;
+                            action();
+                        };
+                        item.appendChild(button);
+                    };
+                    const linked = layer.maskLinked !== false;
+                    control(linked ? '🔗' : '⛓‍💥', linked ? 'Unlink mask' : 'Link mask',
+                        () => engine.toggleMaskLink(layer));
+                    if (!linked) {
+                        const moving = engine.maskMoveTarget === layer;
+                        control(moving ? '✓' : 'M', moving ? 'Move layer' : 'Move mask independently', () => {
+                            setTool('move');
+                            engine.maskMoveTarget = moving ? null : layer;
+                            engine.notifyUI();
+                        });
+                    }
+                }
                 if (layer.isFilterLayer) {
                     const editBtn = document.createElement('button');
                     editBtn.className = 'layer-vis-btn';
@@ -2916,7 +2944,14 @@
                 case 'merge-layers': engine.mergeLayers(); break;
                 case 'flatten-image': engine.flattenImage(); break;
                 case 'toggle-clipping-mask': engine.toggleClippingMask(); break;
-                case 'add-layer-mask': engine.addMaskToLayer(engine.getActiveLayer()); break;
+                case 'add-layer-mask': {
+                    const layer = engine.getActiveLayer();
+                    if (layer && !layer.hasMask) {
+                        engine.addMaskToLayer(layer);
+                        engine.recordHistory('Add mask');
+                    }
+                    break;
+                }
                 case 'layer-effects': openLayerEffectsModal(); break;
                 case 'layer-fill-opacity': openModal('modalFillOpacity'); break;
                 case 'layer-gif-frames': openGifFramesModal(); break;

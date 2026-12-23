@@ -131,6 +131,8 @@ class ProjectStore {
                 maskSourceId: record.maskSourceID || record.maskSourceId || null,
                 hasMask: !!record.maskFile,
                 maskEnabled: record.maskEnabled !== false,
+                maskLinked: record.maskLinked !== false,
+                maskPlacement: record.maskPlacement ?? null,
                 adjustment: record.adjustment || null,
                 shape: record.shape || null,
                 shapeType: record.shape ? record.shape.kind : null,
@@ -274,6 +276,11 @@ class ProjectStore {
                 assets[maskFilename] = layer.maskCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
                 record.maskFile = maskFilename;
                 record.maskEnabled = layer.maskEnabled !== false;
+                if (layer.maskLinked === false || layer.maskPlacement) {
+                    record.maskLinked = layer.maskLinked !== false;
+                    if (layer.maskPlacement) record.maskPlacement = layer.maskPlacement;
+                    manifest.version = 25;
+                }
             }
             if (layer.isFilterLayer || layer.movie || layer.gif) manifest.version = 25;
             if (layer.isFilterLayer) record.filterLayerSettings = layer.filterLayerSettings;
@@ -344,6 +351,8 @@ class ProjectStore {
                 maskSourceId: record.maskSourceID || record.maskSourceId || null,
                 hasMask: !!record.maskFile,
                 maskEnabled: record.maskEnabled !== false,
+                maskLinked: record.maskLinked !== false,
+                maskPlacement: record.maskPlacement ?? null,
                 adjustment: record.adjustment || null,
                 shape: record.shape || null,
                 shapeType: record.shape ? record.shape.kind : null,
