@@ -223,3 +223,30 @@ console.log(m.layers[0].maskEnabled, m.layers[0].maskLinked, m.layers[0].maskPla
 2. Исправить группировку и проверить Delete. Разделить штамп и лечение, подключить кисть размытия и пять уже реализованных фильтров.
 3. Реализовать недостающие команды, синхронизировать клавиши и добавить проверки на уровне интерфейса.
 4. Обновить базу Swift-тестов и разделить в CI наличие команды, прохождение теста и сравнение результата с macOS.
+
+## 6. Обновление статуса после выполнения плана TauriG (P0–P5)
+
+> Важно: ниже разделены **изменения в коде**, **проверки, реально выполненные в Linux VM**, **честные оставшиеся пробелы** и **проверки, которые физически требуют Windows (CI / AMD RX 9060 XT / DirectML) и macOS `56447ac`**.
+
+### Реализовано в коде и подключено к UI
+- **P0 Безопасность данных и `.comp`**: каноническая macOS-схема (`documentID`, `width`, `height`, `activeLayerID`, `id`, `isVisible`, `transform.origin/size/sampling`), поддержка версий `1–25` и `27`, чтение directory-пакетов macOS `.comp`, сохранение `maskPlacement`/`maskLinked`/`maskEnabled`, согласованная GIF-схема (`sourceFile`, `selectedFrameIndex`, `frameOrder`, `timing`, `framePixels`, `deletedFrameIndices`), сохранение неизвестных полей (`extra`) и блокировка перезаписи при неподдерживаемых метаданных, атомарная запись (`temp -> fsync -> verify reload -> rename`), а также очередь операций `DocumentOperationQueue` с `flushPendingOperations()` перед сохранением и переключением вкладок.
+- **P1 Инструменты, выделения и слои**: бинарная валидация IPC, нативный Rust `paint::Brush` и `paint::Gradient`, исправленная проекция выделения `_activeMaskForLayer`, раздельные `Clone Stamp (S)`, `Spot Healing (J)` и `Blur Brush`, нативные `selectColorRange`, `selectLayerPixels`, `selectMaskBlackAreas`, группировка выделенных слоёв (`Ctrl+G`), `Ungroup (Ctrl+Shift+G)`, `Extract`, контекстный `Delete`, `Layer via Copy (Ctrl+J)`, безопасный `Merge` с обтравкой, выравнивание/распределение и поворот холста `±90°`.
+- **P2 Все 27 фильтров и тяжёлые форматы**: открыты все 27 фильтров из upstream `FilterKind` + `Last Filter (Ctrl+Alt+F)` (добавлены `Rim Light`, `Lens Correction`, `Black & White`, `Color Balance`, а также меню и диалоги для `Sharpen`, `Vignette`, `Bloom / Glow`, `Dither`, `Scanlines`), реализован многослойный экспорт Adobe PSD v1 (`8BPS`, RLE, Unicode `luni`, маски, композит) с предупреждением о растеризации нерастровых слоёв, и 16-битный конвейер `RGBA16` (`PNG16`/`TIFF16`, Bayer-дизеринг, `Convert Layer 8 ↔ 16 bit`).
+- **P3 Команды и телеметрия**: единый `CommandRegistry` с раскладко-независимыми хоткеями (`event.code`, RU/EN), защитой полей ввода, дедупликацией `menu` vs `keydown`, профилями `Default`/`Photoshop`, единым `Ctrl+K` (+ `Ctrl+F`) для Command Palette и честной телеметрией статуса (`Rust · wgpu` / `Rust · CPU` / причина fallback на Canvas 2D).
+- **P4 Владение документом и полный рендер в Rust**: Rust-владение ревизиями с COW dirty-tile мутациями (`raster_mutate`), O(1) обновлением сцены (`raster_update_scene`), настраиваемым LRU-бюджетом памяти (2 GiB пул / 1 GiB ревизия), полным CPU+WGSL композитором (все 16 режимов W3C включая HSL, аффинные трансформации, отвязанные маски, обтравочные маски, Color Overlay, band-slicing для 8K+ без лимитов 32M px / 128 MiB), пропуском двойного Canvas 2D рендера в `engine.render()` и полным отказом от Base64 в pixel/media IPC (`tauri-bridge.js`).
+- **P5 Честный аудит**: `scripts/parity-audit.js` переписан на 4 независимые метрики по всем 137 Swift-наборам upstream `56447ac` с проверкой существования каждого тестового файла на диске.
+
+### Оставшиеся пробелы (честный список)
+- `CMYKTests`: конвертация CMYK / ICC-профилей не реализована.
+- `PDFImportTests`: нативный импорт PDF не реализован.
+- `RawImportTests`: декодер камерных RAW (DNG/CR2/NEF/ARW) не подключён.
+- `PSDArtboardTests`: импорт артбордов PSD не реализован.
+- `FontMenuFacesTests`: перечисление системных начертаний шрифтов по семействам не реализовано.
+- `Outer Glow` / `Inner Glow` / `Filter Layers` / `Movie` / `GIF` по-прежнему рендерятся через Canvas preview с явным отображением причины fallback в строке состояния.
+
+### Требует проверки вне Linux VM (Windows CI + RX 9060 XT + macOS)
+- [ ] Сборка Windows CI (`.github/workflows/rust-ci.yml`), включая `compositor-tauri.exe`, `compositor-mcp.exe`, установщики NSIS/MSI и `--features directml`.
+- [ ] Прогон `COMPOSITOR_GPU_TEST=1 cargo test -p compositor-render --features gpu` и замеры FPS/VRAM на реальном GPU (AMD RX 9060 XT, DX12 / Vulkan) на 4K/8K сценах.
+- [ ] Проверка DirectML с `onnxruntime.dll` и `DirectML.dll` на Windows.
+- [ ] Двусторонний обмен реальными `.comp` v9/v11/v25/v27 между macOS `56447ac` и Windows (включая маски, GIF и неизвестные поля).
+- [ ] Открытие экспортированного многослойного `.psd` в Photoshop / Affinity / macOS Compositor.

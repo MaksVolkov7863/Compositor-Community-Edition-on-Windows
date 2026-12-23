@@ -81,10 +81,15 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Rust Workspace Tests
-        run: cargo test --workspace --verbose
+        run: cargo test --workspace --locked --verbose
 
-      - name: Run Clippy Linter
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run GPU Feature Tests (compositor-render --features gpu)
+        run: cargo test -p compositor-render --features gpu --locked
+
+      - name: Run Clippy Linter (Workspace + GPU Feature)
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p compositor-render --features gpu --all-targets --locked -- -D warnings
 
       - name: Run Cross-Language JS vs Rust Parity Check
         run: node scripts/rust-parity-check.js
@@ -92,11 +97,14 @@ jobs:
       - name: Run Windows JS Unit Tests
         run: npm --prefix windows test
 
+      - name: Run Honest Upstream Parity Audit
+        run: node scripts/parity-audit.js --ci
+
       - name: Build Tauri v2 Windows Release Binary
-        run: cargo build -p compositor-tauri --release --features custom-protocol
+        run: cargo build -p compositor-tauri --release --locked --features custom-protocol
 
       - name: Build Compositor MCP Server Release Binary
-        run: cargo build -p compositor-mcp --release
+        run: cargo build -p compositor-mcp --release --locked
 
       - name: Upload Native Windows Binaries
         uses: actions/upload-artifact@v4
@@ -133,4 +141,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Compile optional ONNX and DirectML provider
-        run: cargo check -p compositor-vision --features directml
+        run: cargo check -p compositor-vision --features directml --locked
+      - name: Verify staged DirectML runtime DLLs (when present)
+        shell: pwsh
+        run: |
+          foreach ($dll in @("onnxruntime.dll", "DirectML.dll")) {
+            $p = Join-Path "target/release" $dll
+            if (Test-Path $p) {
+              $size = (Get-Item $p).Length
+              Write-Host "Found staged $dll ($size bytes)"
+              if ($size -lt 1000000) { throw "$dll looks truncated ($size bytes)" }
+            } else {
+              Write-Host "Info: $dll not staged in check-only job (runtime DLLs are copied during release bundling)."
+            }
+          }
