@@ -245,7 +245,8 @@ impl SegmentationBackend for OnnxBackend {
         }
 
         let env = ort::init().build().map_err(|_| VisionError::InvalidInput)?;
-        let builder = ort::session::Session::builder(&env).map_err(|_| VisionError::InvalidInput)?;
+        let builder =
+            ort::session::Session::builder(&env).map_err(|_| VisionError::InvalidInput)?;
         #[cfg(all(windows, feature = "directml"))]
         let builder = builder
             .with_memory_pattern(false)
