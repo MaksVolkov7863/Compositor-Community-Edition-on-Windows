@@ -109,6 +109,7 @@
     // Direct access to native Rust engine commands (100% zero-base64 raw binary IPC)
     root.compositorRust = {
         inspectComp: (filePath) => invoke('comp_inspect', { filePath }),
+        listSystemFonts: () => invoke('list_system_fonts'),
         loadComp: (filePath) => invoke('comp_load', { filePath }),
         saveComp: (filePath, manifest, assets) => invoke('comp_save', { filePath, manifest, assets }),
         inspectPsd: (filePath) => invoke('psd_inspect', { filePath }),

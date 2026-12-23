@@ -1,3 +1,4 @@
+mod fonts;
 mod raster_ipc;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -3153,6 +3154,7 @@ pub fn run() {
             psd_decode_layers,
             psd_decode_layers_raw,
             psd_export_raw,
+            fonts::list_system_fonts,
             rust_apply_clone_stamp,
             rust_apply_filter_raw,
         ])

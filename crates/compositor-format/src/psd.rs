@@ -523,12 +523,11 @@ pub fn decode_psd_composite(buf: &[u8]) -> Result<PsdComposite, FormatError> {
     };
 
     let mut rgba = vec![0u8; plane_size * 4];
-    for i in 0..plane_size {
-        let j = i * 4;
-        rgba[j] = planes[0][i];
-        rgba[j + 1] = if gray { planes[0][i] } else { planes[1][i] };
-        rgba[j + 2] = if gray { planes[0][i] } else { planes[2][i] };
-        rgba[j + 3] = match alpha_idx {
+    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[0] = planes[0][i];
+        px[1] = if gray { planes[0][i] } else { planes[1][i] };
+        px[2] = if gray { planes[0][i] } else { planes[2][i] };
+        px[3] = match alpha_idx {
             Some(idx) => planes[idx][i],
             None => 255,
         };

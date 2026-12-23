@@ -1487,6 +1487,7 @@
     <script src="ui/command-registry.js"></script>
     <script src="ui/command-palette-ui.js"></script>
     <script src="ui/document-tabs.js"></script>
+    <script src="ui/font-menu-faces.js"></script>
     <script>
         // Initialize Engine
         const mainCanvas = document.getElementById('mainCanvas');
@@ -1643,6 +1644,55 @@
             engine.renderOverlay();
         }
 
+        const _systemFontCache = {
+            loaded: false,
+            loading: false,
+            available: ['Segoe UI', 'Arial', 'Calibri', 'Cambria', 'Consolas', 'Courier New', 'Georgia', 'Times New Roman', 'Verdana'],
+            familyMap: null
+        };
+
+        function ensureSystemFontsLoaded() {
+            if (!_systemFontCache.loaded && !_systemFontCache.loading &&
+                window.compositorRust && typeof window.compositorRust.listSystemFonts === 'function') {
+                _systemFontCache.loading = true;
+                window.compositorRust.listSystemFonts().then(faces => {
+                    _systemFontCache.loaded = true;
+                    _systemFontCache.loading = false;
+                    if (Array.isArray(faces) && faces.length > 0) {
+                        _systemFontCache.available = faces.map(f => f.postscriptName || f.family).filter(Boolean);
+                        _systemFontCache.familyMap = typeof FontMenuFaces !== 'undefined'
+                            ? FontMenuFaces.buildFamilyMap(faces)
+                            : null;
+                        if (engine.currentTool === 'type') refreshTypeFontSelect();
+                    }
+                }).catch(() => {
+                    _systemFontCache.loading = false;
+                });
+            }
+            return _systemFontCache;
+        }
+
+        function refreshTypeFontSelect() {
+            const select = document.getElementById('typeFontSelect');
+            if (!select || typeof FontMenuFaces === 'undefined') return;
+            const currentFont = engine.toolSettings.type.font || 'Segoe UI';
+            const query = window.__typeFontQuery || '';
+            const faces = FontMenuFaces.search({
+                available: _systemFontCache.available,
+                inUse: FontMenuFaces.collectInUse(engine),
+                familyMap: _systemFontCache.familyMap,
+                query
+            });
+            select.innerHTML = '';
+            for (const name of faces) {
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.textContent = name;
+                if (name === currentFont) opt.selected = true;
+                select.appendChild(opt);
+            }
+        }
+
         // Render Tool Options Bar dynamically
         function renderToolOptions() {
             const bar = document.getElementById('toolOptionsBar');
@@ -1739,10 +1789,30 @@
                     </div>
                 `;
             } else if (engine.currentTool === 'type') {
+                const fontState = ensureSystemFontsLoaded();
+                const currentFont = engine.toolSettings.type.font || 'Segoe UI';
+                const query = window.__typeFontQuery || '';
+                const faceList = typeof FontMenuFaces !== 'undefined'
+                    ? FontMenuFaces.search({
+                        available: fontState.available,
+                        inUse: FontMenuFaces.collectInUse(engine),
+                        familyMap: fontState.familyMap,
+                        query
+                    })
+                    : [currentFont];
+                const optionsHtml = faceList.map(name => {
+                    const esc = String(name).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+                    return `<option value="${esc}" ${name === currentFont ? 'selected' : ''}>${esc}</option>`;
+                }).join('');
                 bar.innerHTML += `
                     <div class="option-group">
+                        <span class="option-label">Font:</span>
+                        <input type="text" id="typeFontSearch" class="option-input" placeholder="Search font…" value="${String(query).replace(/"/g, '&quot;')}" style="width:110px" oninput="window.__typeFontQuery=this.value; refreshTypeFontSelect()">
+                        <select id="typeFontSelect" class="option-input" style="width:165px" onchange="engine.toolSettings.type.font=this.value">${optionsHtml}</select>
+                    </div>
+                    <div class="option-group">
                         <span class="option-label">Text:</span>
-                        <input type="text" class="option-input" value="${engine.toolSettings.type.text}" style="width:140px" onchange="engine.toolSettings.type.text=this.value">
+                        <input type="text" class="option-input" value="${engine.toolSettings.type.text}" style="width:130px" onchange="engine.toolSettings.type.text=this.value">
                     </div>
                     <div class="option-group">
                         <span class="option-label">Size:</span>

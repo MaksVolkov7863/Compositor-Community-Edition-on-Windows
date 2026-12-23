@@ -82,7 +82,7 @@ const SUITE_MAPPINGS = {
     'FilterTests': { status: 'rust+js', js: 'windows/tests/adjustments-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Gaussian Blur, Motion Blur, Film Grain, Add/Reduce Noise' },
     'FinishingFilterTests': { status: 'rust+js', js: 'windows/tests/finishing-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Vignette, Sharpen, Bloom / Glow' },
     'FloatingPanelTests': { status: 'js', js: 'windows/tests/floating-panel.test.js', desc: 'Floating panels and viewport clamping' },
-    'FontMenuFacesTests': { status: 'missing', desc: 'System font face enumeration per family (OS font picker pending)' },
+    'FontMenuFacesTests': { status: 'rust+js', js: 'windows/tests/font-menu-faces.test.js', rust: 'src-tauri/src/fonts.rs', desc: 'System font face enumeration per family & multi-word search' },
     'GIFLayerTests': { status: 'rust+js', js: 'windows/tests/comp-roundtrip-regressions.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Animated GIF layers (.comp v17/v25) encode/decode/schema' },
     'GIFPreviewPlaybackTests': { status: 'partial', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'GIF frame timing parsed; live canvas playback timing needs UI check' },
     'GPUCanvasTests': { status: 'rust+js', js: 'windows/tests/p4-native-pipeline.test.js', rust: 'crates/compositor-render/tests/raster.rs', desc: 'Rust CPU + band-sliced wgpu compositor (DX12/Vulkan hardware check on Windows)' },
