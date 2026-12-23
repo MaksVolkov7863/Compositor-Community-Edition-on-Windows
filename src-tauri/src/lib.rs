@@ -2,18 +2,20 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
-    decode_image_file, decode_psd_layers, encode_tiff, read_psd, CompDocument, CompManifest,
-    CompPackage,
+    decode_image_file, decode_psd_layers, encode_tiff, encode_webp, read_psd, CompDocument,
+    CompManifest, CompPackage,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
     apply_color_overlay, apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure,
-    apply_film_grain, apply_gaussian_blur, apply_gradient_map, apply_hue_saturation,
-    apply_inner_glow, apply_inner_shadow, apply_levels, apply_motion_blur, apply_outer_glow,
-    apply_scanlines, apply_sharpen, apply_spot_healing, apply_stroke, apply_vignette, blend_pixels,
-    blend_with_selection_mask, calculate_trim_rect, invert, magic_wand_select,
-    resize_rgba_bilinear, CameraRawSettings, ColorOverlayEffect, CurvesSettings, DistortWarp,
-    DitherMethod, DitherPalette, GlowEffect, MaskBounds, ShadowEffect, StrokeEffect,
+    apply_fill_opacity, apply_film_grain, apply_gaussian_blur, apply_gradient_map,
+    apply_hue_saturation, apply_inner_glow, apply_inner_shadow, apply_levels, apply_motion_blur,
+    apply_outer_glow, apply_pixelate, apply_progressive_blur, apply_reduce_noise,
+    apply_retro_print, apply_rgb_split, apply_scanlines, apply_sharpen, apply_spot_healing,
+    apply_stroke, apply_tonal_contrast, apply_vignette, blend_pixels, blend_with_selection_mask,
+    calculate_trim_rect, invert, magic_wand_select, resize_rgba_bilinear, CameraRawSettings,
+    ColorOverlayEffect, CurvesSettings, DistortWarp, DitherMethod, DitherPalette, GlowEffect,
+    MaskBounds, ShadowEffect, StrokeEffect,
 };
 use compositor_vision::{remove_background, select_subject, VisionSettings};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -380,6 +382,63 @@ fn image_export_tiff(options: ExportTiffOptions) -> ExportTiffResult {
 
     match encode_tiff(&rgba, options.width, options.height) {
         Ok(tiff_bytes) => match std::fs::write(&target_path, tiff_bytes) {
+            Ok(()) => ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            },
+            Err(e) => ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            },
+        },
+        Err(e) => ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Native Rust WebP export via `compositor-format`.
+#[tauri::command]
+fn image_export_webp(options: ExportTiffOptions) -> ExportTiffResult {
+    let default_name = options
+        .default_path
+        .unwrap_or_else(|| "Compositor_Export.webp".to_string());
+
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title("Export WebP")
+        .set_file_name(&default_name)
+        .add_filter("WebP Image (*.webp)", &["webp"])
+        .save_file()
+    else {
+        return ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        };
+    };
+
+    let rgba = match BASE64.decode(&options.rgba_base64) {
+        Ok(b) => b,
+        Err(e) => {
+            return ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(format!("Invalid RGBA base64: {e}")),
+            };
+        }
+    };
+
+    match encode_webp(&rgba, options.width, options.height) {
+        Ok(webp_bytes) => match std::fs::write(&target_path, webp_bytes) {
             Ok(()) => ExportTiffResult {
                 success: true,
                 canceled: false,
@@ -1363,6 +1422,66 @@ fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc:
                 spec["chunky"].as_u64().unwrap_or(1) as usize,
             );
         }
+        "pixelate" => apply_pixelate(
+            &mut pixels,
+            width,
+            height,
+            spec["cellSize"].as_f64().unwrap_or(8.0) as f32,
+        ),
+        "rgb_split" => apply_rgb_split(
+            &mut pixels,
+            width,
+            height,
+            spec["distance"].as_f64().unwrap_or(8.0) as f32,
+            spec["angle"].as_f64().unwrap_or(0.0) as f32,
+            spec["radial"].as_bool().unwrap_or(false),
+            spec["cx"].as_f64().unwrap_or(0.5) as f32,
+            spec["cy"].as_f64().unwrap_or(0.5) as f32,
+            spec["reach"].as_f64().unwrap_or(1.0) as f32,
+        ),
+        "progressive_blur" => apply_progressive_blur(
+            &mut pixels,
+            width,
+            height,
+            spec["fromRadius"].as_f64().unwrap_or(0.0) as f32,
+            spec["toRadius"].as_f64().unwrap_or(16.0) as f32,
+            spec["startX"].as_f64().unwrap_or(0.5) as f32,
+            spec["startY"].as_f64().unwrap_or(0.0) as f32,
+            spec["endX"].as_f64().unwrap_or(0.5) as f32,
+            spec["endY"].as_f64().unwrap_or(1.0) as f32,
+            spec["radial"].as_bool().unwrap_or(false),
+            spec["inverted"].as_bool().unwrap_or(false),
+        ),
+        "tonal_contrast" => apply_tonal_contrast(
+            &mut pixels,
+            width,
+            height,
+            spec["amount"].as_f64().unwrap_or(0.5) as f32,
+            spec["radius"].as_f64().unwrap_or(8.0) as f32,
+            spec["shadows"].as_f64().unwrap_or(1.0) as f32,
+            spec["midtones"].as_f64().unwrap_or(1.0) as f32,
+            spec["highlights"].as_f64().unwrap_or(1.0) as f32,
+        ),
+        "reduce_noise" => apply_reduce_noise(
+            &mut pixels,
+            width,
+            height,
+            spec["strength"].as_f64().unwrap_or(0.5) as f32,
+            spec["details"].as_f64().unwrap_or(0.3) as f32,
+            spec["color"].as_f64().unwrap_or(0.5) as f32,
+        ),
+        "retro_print" => apply_retro_print(
+            &mut pixels,
+            width,
+            height,
+            spec["dotSize"].as_f64().unwrap_or(6.0) as f32,
+            spec["inkWear"].as_f64().unwrap_or(0.2) as f32,
+            spec["grain"].as_f64().unwrap_or(0.15) as f32,
+            spec["glow"].as_f64().unwrap_or(0.1) as f32,
+        ),
+        "fill_opacity" => {
+            apply_fill_opacity(&mut pixels, spec["opacity"].as_f64().unwrap_or(1.0) as f32)
+        }
         other => return Err(format!("Unknown raw filter op: {other}")),
     }
 
@@ -1395,6 +1514,7 @@ fn build_app_menu(
             &PredefinedMenuItem::separator(app)?,
             &item("export-png", "Export PNG…", Some("CmdOrCtrl+Shift+E"))?,
             &item("export-jpeg", "Export JPEG…", Some("CmdOrCtrl+Alt+Shift+S"))?,
+            &item("export-webp", "Export WebP…", None)?,
             &item("export-tiff", "Export TIFF…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::quit(app, Some("Exit"))?,
@@ -1634,6 +1754,7 @@ pub fn run() {
             fs_write_file,
             image_decode,
             image_export_tiff,
+            image_export_webp,
             project_watch,
             set_menu_state,
             comp_inspect,

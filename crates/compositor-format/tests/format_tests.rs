@@ -3,7 +3,7 @@ use compositor_format::comp::{
     CompPackage, COMP_FORMAT_ID,
 };
 use compositor_format::psd::{decode_psd_composite, read_psd};
-use compositor_format::raster::{decode_image_bytes, encode_png, encode_tiff};
+use compositor_format::raster::{decode_image_bytes, encode_png, encode_tiff, encode_webp};
 use std::collections::HashMap;
 
 #[test]
@@ -63,6 +63,8 @@ fn test_comp_roundtrip_with_png_asset() {
             shape: None,
             text: None,
             effects: None,
+            gif: None,
+            movie: None,
         }],
     };
 
@@ -99,6 +101,9 @@ fn test_comp_rejects_path_traversal_and_bad_version() {
     };
     assert!(bad.validate().is_err());
 
+    bad.version = 25;
+    assert!(bad.validate().is_ok());
+
     bad.version = 9;
     bad.layers.push(CompLayerRecord {
         uuid: "l1".into(),
@@ -119,6 +124,8 @@ fn test_comp_rejects_path_traversal_and_bad_version() {
         shape: None,
         text: None,
         effects: None,
+        gif: None,
+        movie: None,
     });
     assert!(bad.validate().is_err());
 }
@@ -227,4 +234,18 @@ fn test_psd_per_layer_decoding() {
         decoded.layers[0].rgba,
         vec![200, 100, 50, 255, 10, 20, 30, 128]
     );
+}
+
+#[test]
+fn test_webp_roundtrip() {
+    let rgba = vec![
+        255, 10, 20, 255, 30, 200, 40, 128, 50, 60, 240, 255, 0, 0, 0, 0,
+    ];
+    let webp = encode_webp(&rgba, 2, 2).expect("encode webp");
+    assert_eq!(&webp[..4], b"RIFF");
+    assert_eq!(&webp[8..12], b"WEBP");
+    let decoded = decode_image_bytes(&webp, "webp").expect("decode webp");
+    assert_eq!((decoded.width, decoded.height), (2, 2));
+    assert_eq!(decoded.format, "webp");
+    assert_eq!(decoded.rgba, rgba);
 }

@@ -434,3 +434,33 @@ pub fn apply_inner_shadow(pixels: &mut [u8], width: u32, height: u32, effect: &S
             px[2] = (px[2] as f32 * inv + sb * f).round().clamp(0.0, 255.0) as u8;
         });
 }
+
+/// Fill opacity effect (Compositor v24): scales layer fill alpha independently from layer effects.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FillEffect {
+    pub opacity: f32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl FillEffect {
+    pub fn is_valid(&self) -> bool {
+        self.opacity.is_finite() && (0.0..=1.0).contains(&self.opacity)
+    }
+}
+
+/// Scales the alpha channel of `pixels` in-place by `opacity` (0.0..=1.0).
+pub fn apply_fill_opacity(pixels: &mut [u8], opacity: f32) {
+    if !opacity.is_finite() {
+        return;
+    }
+    let factor = opacity.clamp(0.0, 1.0);
+    if (factor - 1.0).abs() < 1e-6 {
+        return;
+    }
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] > 0 {
+            px[3] = (px[3] as f32 * factor).round().clamp(0.0, 255.0) as u8;
+        }
+    });
+}

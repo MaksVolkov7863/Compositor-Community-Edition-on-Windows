@@ -303,3 +303,82 @@ fn test_stroke_shadows_and_tools() {
     let resized = resize_rgba_bilinear(&work, 8, 8, 4, 4);
     assert_eq!(resized.len(), 4 * 4 * 4);
 }
+
+#[test]
+fn test_compositor_v2_filters_and_fill_opacity() {
+    use compositor_render::{
+        apply_fill_opacity, apply_pixelate, apply_progressive_blur, apply_reduce_noise,
+        apply_retro_print, apply_rgb_split, apply_tonal_contrast,
+    };
+
+    // 1. Pixelate: 4x4 image with 2x2 quadrants
+    let mut pix = vec![0u8; 4 * 4 * 4];
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let i = (y * 4 + x) * 4;
+            let v = if (x + y).is_multiple_of(2) { 200 } else { 100 };
+            pix[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    apply_pixelate(&mut pix, 4, 4, 2.0);
+    // Each 2x2 block averages two 200s and two 100s -> 150
+    assert_eq!(&pix[0..4], &[150, 150, 150, 255]);
+    assert_eq!(&pix[4..8], &[150, 150, 150, 255]);
+
+    // 2. RGB Split: vertical white stripe on black background separates R and B channels
+    let mut rgb = vec![0u8; 16 * 8 * 4];
+    for y in 0..8 {
+        for x in 0..16 {
+            let i = (y * 16 + x) * 4;
+            let v = if x == 8 { 255 } else { 0 };
+            rgb[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    apply_rgb_split(&mut rgb, 16, 8, 2.0, 0.0, false, 0.5, 0.5, 1.0);
+    // At x=6, sampling R from x+2=8 should yield 255 while B is 0
+    let left_idx = (4 * 16 + 6) * 4;
+    let right_idx = (4 * 16 + 10) * 4;
+    assert_eq!(rgb[left_idx], 255);
+    assert_eq!(rgb[left_idx + 2], 0);
+    assert_eq!(rgb[right_idx], 0);
+    assert_eq!(rgb[right_idx + 2], 255);
+
+    // 3. Progressive Blur: sharp on left (r=0), blurred on right (r=4)
+    let mut pblur = vec![0u8; 16 * 8 * 4];
+    for y in 0..8 {
+        for x in 0..16 {
+            let i = (y * 16 + x) * 4;
+            let v = if y == 4 { 255 } else { 0 };
+            pblur[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    apply_progressive_blur(
+        &mut pblur, 16, 8, 0.0, 4.0, 0.0, 0.5, 1.0, 0.5, false, false,
+    );
+    // Left side stays sharper (higher peak on y=4) than right side
+    assert!(pblur[(4 * 16 + 1) * 4] > pblur[(4 * 16 + 14) * 4]);
+
+    // 4. Tonal Contrast: increases local contrast around a bright pixel
+    let mut tc = [100u8, 100, 100, 255].repeat(8 * 8);
+    let center = (4 * 8 + 4) * 4;
+    tc[center..center + 3].copy_from_slice(&[180, 180, 180]);
+    apply_tonal_contrast(&mut tc, 8, 8, 1.0, 2.0, 1.0, 1.0, 1.0);
+    assert!(tc[center] > 180);
+
+    // 5. Reduce Noise: damps single-pixel salt noise
+    let mut noisy = [120u8, 120, 120, 255].repeat(8 * 8);
+    noisy[center..center + 3].copy_from_slice(&[200, 200, 200]);
+    apply_reduce_noise(&mut noisy, 8, 8, 0.9, 0.1, 0.5);
+    assert!(noisy[center] < 200);
+
+    // 6. Retro Print: produces valid halftone output without panicking
+    let mut retro = [200u8, 120, 60, 255].repeat(16 * 16);
+    apply_retro_print(&mut retro, 16, 16, 4.0, 0.2, 0.1, 0.2);
+    assert_eq!(retro.len(), 16 * 16 * 4);
+    assert!(retro.iter().any(|&v| v != 200));
+
+    // 7. Fill Opacity: halves alpha while preserving RGB
+    let mut fill = vec![200, 100, 50, 200, 10, 20, 30, 0];
+    apply_fill_opacity(&mut fill, 0.5);
+    assert_eq!(fill, vec![200, 100, 50, 100, 10, 20, 30, 0]);
+}

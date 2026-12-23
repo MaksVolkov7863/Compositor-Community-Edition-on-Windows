@@ -10,7 +10,7 @@ use zip::write::SimpleFileOptions;
 
 pub const COMP_FORMAT_ID: &str = "com.compositor.project";
 pub const MIN_COMP_VERSION: u32 = 1;
-pub const MAX_COMP_VERSION: u32 = 11;
+pub const MAX_COMP_VERSION: u32 = 25;
 pub const DEFAULT_SAVE_VERSION: u32 = 9;
 pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LAYERS: usize = 10_000;
@@ -110,6 +110,10 @@ pub struct CompLayerRecord {
     pub text: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gif: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub movie: Option<Value>,
 }
 
 fn default_true() -> bool {

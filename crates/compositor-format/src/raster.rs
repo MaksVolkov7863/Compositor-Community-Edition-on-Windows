@@ -98,3 +98,13 @@ pub fn encode_jpeg(
     enc.encode_image(&rgb)?;
     Ok(out.into_inner())
 }
+
+/// Encodes RGBA8 pixels to lossless WebP (preserving transparency), matching Compositor 1.8.3+.
+pub fn encode_webp(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, FormatError> {
+    let img = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
+        FormatError::Validation("RGBA buffer size does not match dimensions".into())
+    })?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::WebP)?;
+    Ok(out.into_inner())
+}

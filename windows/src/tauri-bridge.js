@@ -91,6 +91,18 @@
             });
         },
 
+        exportWebP: (options) => {
+            const bytes = toUint8(options.rgba);
+            return invoke('image_export_webp', {
+                options: {
+                    width: options.width,
+                    height: options.height,
+                    rgba_base64: uint8ToBase64(bytes),
+                    defaultPath: options.defaultPath || null
+                }
+            });
+        },
+
         watchProject: (filePath) => invoke('project_watch', { filePath: filePath || null }),
         onProjectChanged: (callback) => {
             listen('project-changed', (event) => callback(event.payload));
@@ -195,6 +207,31 @@
             invokeRawFilter(rgba, {
                 op: 'scanlines', width, height, spacing, lineWidth, intensity, horizontal, glow, blackLevel
             }, mask),
+
+        applyPixelate: (rgba, width, height, cellSize = 8, mask = null) =>
+            invokeRawFilter(rgba, { op: 'pixelate', width, height, cellSize }, mask),
+
+        applyRgbSplit: (rgba, width, height, distance = 8, angle = 0, radial = false, cx = 0.5, cy = 0.5, reach = 1.0, mask = null) =>
+            invokeRawFilter(rgba, { op: 'rgb_split', width, height, distance, angle, radial, cx, cy, reach }, mask),
+
+        applyProgressiveBlur: (rgba, width, height, fromRadius = 0, toRadius = 16, startX = 0.5, startY = 0.0, endX = 0.5, endY = 1.0, radial = false, inverted = false, mask = null) =>
+            invokeRawFilter(rgba, {
+                op: 'progressive_blur', width, height, fromRadius, toRadius, startX, startY, endX, endY, radial, inverted
+            }, mask),
+
+        applyTonalContrast: (rgba, width, height, amount = 0.5, radius = 8, shadows = 1.0, midtones = 1.0, highlights = 1.0, mask = null) =>
+            invokeRawFilter(rgba, {
+                op: 'tonal_contrast', width, height, amount, radius, shadows, midtones, highlights
+            }, mask),
+
+        applyReduceNoise: (rgba, width, height, strength = 0.5, details = 0.3, color = 0.5, mask = null) =>
+            invokeRawFilter(rgba, { op: 'reduce_noise', width, height, strength, details, color }, mask),
+
+        applyRetroPrint: (rgba, width, height, dotSize = 6, inkWear = 0.2, grain = 0.15, glow = 0.1, mask = null) =>
+            invokeRawFilter(rgba, { op: 'retro_print', width, height, dotSize, inkWear, grain, glow }, mask),
+
+        applyFillOpacity: (rgba, opacity = 1.0, mask = null) =>
+            invokeRawFilter(rgba, { op: 'fill_opacity', opacity }, mask),
 
         applyColorOverlay: async (rgba, effect) => {
             const buf = await invoke('rust_apply_color_overlay', { rgbaBase64: uint8ToBase64(rgba), effect });

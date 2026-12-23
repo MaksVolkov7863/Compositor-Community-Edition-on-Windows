@@ -6,6 +6,7 @@ pub mod camera_raw;
 pub mod curves;
 pub mod effects;
 pub mod filters;
+pub mod filters_v2;
 pub mod selection;
 pub mod tile;
 pub mod tools;
@@ -15,14 +16,19 @@ pub use blend::{blend_pixels, blend_pixels_simd};
 pub use camera_raw::{apply_camera_raw, CameraRawSettings};
 pub use curves::{CurvePoint, CurvesSettings};
 pub use effects::{
-    apply_color_overlay, apply_drop_shadow, apply_inner_glow, apply_inner_shadow, apply_outer_glow,
-    apply_stroke, ColorOverlayEffect, GlowEffect, ShadowEffect, StrokeEffect,
+    apply_color_overlay, apply_drop_shadow, apply_fill_opacity, apply_inner_glow,
+    apply_inner_shadow, apply_outer_glow, apply_stroke, ColorOverlayEffect, FillEffect, GlowEffect,
+    ShadowEffect, StrokeEffect,
 };
 pub use filters::{
     adjust_brightness_contrast, apply_add_noise, apply_bloom_glow, apply_dither, apply_exposure,
     apply_film_grain, apply_gaussian_blur, apply_gradient_map, apply_hue_saturation, apply_levels,
     apply_motion_blur, apply_scanlines, apply_sharpen, apply_vignette, compute_histogram, invert,
     DitherMethod, DitherPalette,
+};
+pub use filters_v2::{
+    apply_pixelate, apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
+    apply_tonal_contrast,
 };
 pub use selection::{
     feather_mask, grow_mask, invert_mask, mask_bounds, rasterize_polygon, MaskBounds,

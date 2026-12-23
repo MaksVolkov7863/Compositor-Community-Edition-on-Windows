@@ -15,5 +15,6 @@ pub use psd::{
     PsdAdjustment, PsdComposite, PsdDocument, PsdLayer,
 };
 pub use raster::{
-    decode_image_bytes, decode_image_file, encode_jpeg, encode_png, encode_tiff, DecodedImage,
+    decode_image_bytes, decode_image_file, encode_jpeg, encode_png, encode_tiff, encode_webp,
+    DecodedImage,
 };
