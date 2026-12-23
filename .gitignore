@@ -5,6 +5,8 @@ build/
 DerivedData/
 *.xcarchive
 *.dmg
+/target/
+src-tauri/target/
 
 # Xcode per-user state
 xcuserdata/

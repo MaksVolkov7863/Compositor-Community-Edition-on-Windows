@@ -1,0 +1,24 @@
+[package]
+name = "compositor-tauri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compositor Community Edition for Windows — Tauri v2 desktop shell powered by native Rust crates"
+
+[lib]
+name = "compositor_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+compositor-core = { path = "../crates/compositor-core" }
+compositor-format = { path = "../crates/compositor-format" }
+compositor-render = { path = "../crates/compositor-render" }
+tauri = { version = "2", features = ["devtools"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+rfd = "0.15"
+notify = "7.0"

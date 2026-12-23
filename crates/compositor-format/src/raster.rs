@@ -1,0 +1,96 @@
+use crate::comp::FormatError;
+use crate::psd::decode_psd_composite;
+use image::{ImageFormat, RgbaImage};
+use std::io::Cursor;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub format: String,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes PNG, JPEG, WebP, TIFF, BMP, or PSD/PSB into RGBA8 pixels.
+pub fn decode_image_file(path: impl AsRef<Path>) -> Result<DecodedImage, FormatError> {
+    let path = path.as_ref();
+    let bytes = std::fs::read(path)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    decode_image_bytes(&bytes, &ext)
+}
+
+pub fn decode_image_bytes(bytes: &[u8], ext_hint: &str) -> Result<DecodedImage, FormatError> {
+    if ext_hint == "psd" || ext_hint == "psb" || bytes.starts_with(b"8BPS") {
+        let comp = decode_psd_composite(bytes)?;
+        return Ok(DecodedImage {
+            width: comp.width,
+            height: comp.height,
+            format: if ext_hint == "psb" { "psb" } else { "psd" }.to_string(),
+            rgba: comp.rgba,
+        });
+    }
+
+    let guessed = image::guess_format(bytes).ok();
+    let fmt_name = match guessed {
+        Some(ImageFormat::Png) => "png",
+        Some(ImageFormat::Jpeg) => "jpeg",
+        Some(ImageFormat::WebP) => "webp",
+        Some(ImageFormat::Tiff) => "tiff",
+        Some(ImageFormat::Bmp) => "bmp",
+        _ if !ext_hint.is_empty() => ext_hint,
+        _ => "unknown",
+    }
+    .to_string();
+
+    let dyn_img = image::load_from_memory(bytes)?;
+    let rgba_img = dyn_img.to_rgba8();
+    let (width, height) = rgba_img.dimensions();
+
+    Ok(DecodedImage {
+        width,
+        height,
+        format: fmt_name,
+        rgba: rgba_img.into_raw(),
+    })
+}
+
+pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, FormatError> {
+    let img = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
+        FormatError::Validation("RGBA buffer size does not match dimensions".into())
+    })?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, FormatError> {
+    let img = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
+        FormatError::Validation("RGBA buffer size does not match dimensions".into())
+    })?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Tiff)?;
+    Ok(out.into_inner())
+}
+
+pub fn encode_jpeg(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> Result<Vec<u8>, FormatError> {
+    let img = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
+        FormatError::Validation("RGBA buffer size does not match dimensions".into())
+    })?;
+    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut out = Cursor::new(Vec::new());
+    let mut enc =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
+    enc.encode_image(&rgb)?;
+    Ok(out.into_inner())
+}

@@ -7,7 +7,7 @@
     <title>Compositor</title>
     <link rel="stylesheet" href="app.css">
     <!-- JSZip for .comp project packaging, bundled with the app (works offline) -->
-    <script src="../node_modules/jszip/dist/jszip.min.js"></script>
+    <script src="vendor/jszip.min.js"></script>
 </head>
 <body>
     <!-- Titlebar with Application Menus -->
@@ -832,6 +832,7 @@
     </div>
 
     <!-- Scripts -->
+    <script src="tauri-bridge.js"></script>
     <script src="engine/mock-canvas.js"></script>
     <script src="engine/blend-modes.js"></script>
     <script src="engine/filters.js"></script>

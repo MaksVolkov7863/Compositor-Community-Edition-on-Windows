@@ -1,0 +1,158 @@
+use compositor_format::comp::{
+    CompDimensions, CompDocument, CompGuide, CompLayerRecord, CompLayerTransform, CompManifest,
+    CompPackage, COMP_FORMAT_ID,
+};
+use compositor_format::psd::{decode_psd_composite, read_psd};
+use compositor_format::raster::{decode_image_bytes, encode_png, encode_tiff};
+use std::collections::HashMap;
+
+#[test]
+fn test_comp_roundtrip_with_png_asset() {
+    let png = encode_png(
+        &[
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+        2,
+        2,
+    )
+    .expect("encode png");
+
+    let layer_id = "11111111-1111-4111-8111-111111111111".to_string();
+    let manifest = CompManifest {
+        format: COMP_FORMAT_ID.to_string(),
+        version: 11,
+        color_space: "sRGB".to_string(),
+        uuid: "00000000-0000-4000-8000-000000000001".to_string(),
+        dimensions: Some(CompDimensions {
+            width: 2,
+            height: 2,
+        }),
+        width: None,
+        height: None,
+        resolution: 144.0,
+        active_layer_uuid: Some(layer_id.clone()),
+        guides: Some(vec![CompGuide {
+            id: Some("g1".into()),
+            axis: "horizontal".into(),
+            position: 1.0,
+        }]),
+        layers: vec![CompLayerRecord {
+            uuid: layer_id.clone(),
+            name: "Background".into(),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: "Normal".into(),
+            transform: Some(CompLayerTransform {
+                x: 0.0,
+                y: 0.0,
+                width: 2.0,
+                height: 2.0,
+                rotation: 0.0,
+                flip_x: false,
+                flip_y: false,
+            }),
+            is_group: None,
+            parent_id: None,
+            mask_source_id: None,
+            image_file: Some(format!("{layer_id}.png")),
+            mask_file: None,
+            mask_enabled: None,
+            mask_linked: None,
+            mask_placement: None,
+            adjustment: None,
+            shape: None,
+            text: None,
+            effects: None,
+        }],
+    };
+
+    let mut assets = HashMap::new();
+    assets.insert(format!("{layer_id}.png"), png.clone());
+    let doc = CompDocument { manifest, assets };
+
+    let zip_bytes = CompPackage::save_to_bytes(&doc).expect("save .comp");
+    let loaded = CompPackage::load_from_bytes(&zip_bytes).expect("load .comp");
+
+    assert_eq!(loaded.manifest.version, 11);
+    assert_eq!(loaded.manifest.canvas_dimensions(), Some((2, 2)));
+    assert_eq!(loaded.manifest.layers.len(), 1);
+    assert_eq!(loaded.assets.get(&format!("{layer_id}.png")), Some(&png));
+}
+
+#[test]
+fn test_comp_rejects_path_traversal_and_bad_version() {
+    let mut bad = CompManifest {
+        format: COMP_FORMAT_ID.to_string(),
+        version: 99,
+        color_space: "sRGB".to_string(),
+        uuid: "doc".into(),
+        dimensions: Some(CompDimensions {
+            width: 10,
+            height: 10,
+        }),
+        width: None,
+        height: None,
+        resolution: 72.0,
+        active_layer_uuid: None,
+        guides: None,
+        layers: vec![],
+    };
+    assert!(bad.validate().is_err());
+
+    bad.version = 9;
+    bad.layers.push(CompLayerRecord {
+        uuid: "l1".into(),
+        name: "Evil".into(),
+        visible: true,
+        opacity: 1.0,
+        blend_mode: "Normal".into(),
+        transform: None,
+        is_group: None,
+        parent_id: None,
+        mask_source_id: None,
+        image_file: Some("../secret.png".into()),
+        mask_file: None,
+        mask_enabled: None,
+        mask_linked: None,
+        mask_placement: None,
+        adjustment: None,
+        shape: None,
+        text: None,
+        effects: None,
+    });
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn test_tiff_roundtrip_and_psd_raw_composite() {
+    let rgba = vec![
+        255, 10, 20, 255, 30, 200, 40, 128, 50, 60, 240, 255, 0, 0, 0, 0,
+    ];
+    let tiff = encode_tiff(&rgba, 2, 2).expect("encode tiff");
+    let decoded = decode_image_bytes(&tiff, "tiff").expect("decode tiff");
+    assert_eq!((decoded.width, decoded.height), (2, 2));
+    assert_eq!(decoded.format, "tiff");
+    assert_eq!(decoded.rgba, rgba);
+
+    // Minimal valid 2x1 8-bit RGB raw PSD
+    let mut psd = Vec::new();
+    psd.extend_from_slice(b"8BPS");
+    psd.extend_from_slice(&1u16.to_be_bytes()); // PSD v1
+    psd.extend_from_slice(&[0u8; 6]); // reserved
+    psd.extend_from_slice(&3u16.to_be_bytes()); // 3 channels (RGB)
+    psd.extend_from_slice(&1u32.to_be_bytes()); // height = 1
+    psd.extend_from_slice(&2u32.to_be_bytes()); // width = 2
+    psd.extend_from_slice(&8u16.to_be_bytes()); // 8-bit
+    psd.extend_from_slice(&3u16.to_be_bytes()); // RGB
+    psd.extend_from_slice(&0u32.to_be_bytes()); // color mode len
+    psd.extend_from_slice(&0u32.to_be_bytes()); // image resources len
+    psd.extend_from_slice(&0u32.to_be_bytes()); // layer/mask len
+    psd.extend_from_slice(&0u16.to_be_bytes()); // compression = 0 (raw)
+                                                // Planar R, G, B for 2 pixels: (10,20,30) and (40,50,60)
+    psd.extend_from_slice(&[10, 40, 20, 50, 30, 60]);
+
+    let doc = read_psd(&psd).expect("read psd");
+    assert_eq!((doc.width, doc.height, doc.channels), (2, 1, 3));
+    let comp = decode_psd_composite(&psd).expect("decode psd composite");
+    assert_eq!(comp.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+}

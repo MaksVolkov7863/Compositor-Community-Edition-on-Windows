@@ -1,0 +1,14 @@
+[package]
+name = "compositor-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core geometry, color, layer graph, units, and document models for Compositor"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+
+[dev-dependencies]
+approx = "0.5"

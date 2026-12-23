@@ -1,0 +1,842 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use compositor_core::BlendMode;
+use compositor_format::{decode_image_file, encode_tiff, CompPackage};
+use compositor_render::{
+    apply_dither, apply_gaussian_blur, apply_levels, blend_pixels, CurvesSettings, DitherMethod,
+    DitherPalette,
+};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+struct ProjectWatcherState {
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    watched_path: Mutex<Option<PathBuf>>,
+    internal_save: Arc<AtomicBool>,
+}
+
+impl Default for ProjectWatcherState {
+    fn default() -> Self {
+        Self {
+            watcher: Mutex::new(None),
+            watched_path: Mutex::new(None),
+            internal_save: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+struct MenuCheckItems {
+    items: Mutex<HashMap<String, CheckMenuItem<tauri::Wry>>>,
+}
+
+impl Default for MenuCheckItems {
+    fn default() -> Self {
+        Self {
+            items: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileFilterOption {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenDialogOptions {
+    pub title: Option<String>,
+    pub filters: Option<Vec<FileFilterOption>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpenDialogResult {
+    pub canceled: bool,
+    #[serde(rename = "filePaths")]
+    pub file_paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveDialogOptions {
+    pub title: Option<String>,
+    #[serde(rename = "defaultPath")]
+    pub default_path: Option<String>,
+    pub filters: Option<Vec<FileFilterOption>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SaveDialogResult {
+    pub canceled: bool,
+    #[serde(rename = "filePath")]
+    pub file_path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FsReadResult {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FsWriteResult {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DecodedImageResult {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportTiffOptions {
+    pub width: u32,
+    pub height: u32,
+    pub rgba_base64: String,
+    #[serde(rename = "defaultPath")]
+    pub default_path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportTiffResult {
+    pub success: bool,
+    #[serde(default)]
+    pub canceled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct MenuActionPayload {
+    pub action: String,
+    pub data: Option<serde_json::Value>,
+}
+
+#[tauri::command]
+fn window_minimize(window: WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_maximize(window: WebviewWindow) -> Result<(), String> {
+    if window.is_maximized().unwrap_or(false) {
+        window.unmaximize().map_err(|e| e.to_string())
+    } else {
+        window.maximize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn window_close(window: WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
+    let mut dlg = rfd::FileDialog::new();
+    if let Some(opts) = options {
+        if let Some(title) = opts.title {
+            dlg = dlg.set_title(title);
+        }
+        if let Some(filters) = opts.filters {
+            for f in filters {
+                let ext_refs: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+                dlg = dlg.add_filter(f.name, &ext_refs);
+            }
+        }
+    } else {
+        dlg = dlg
+            .set_title("Open File")
+            .add_filter(
+                "All Supported Files",
+                &[
+                    "comp", "png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "psd",
+                    "psb", "bmp",
+                ],
+            )
+            .add_filter("Compositor Projects (*.comp)", &["comp"])
+            .add_filter(
+                "Images (PNG, JPEG, WebP, TIFF, PSD)",
+                &[
+                    "png", "jpg", "jpeg", "webp", "tif", "tiff", "psd", "psb", "bmp",
+                ],
+            );
+    }
+
+    match dlg.pick_file() {
+        Some(path) => OpenDialogResult {
+            canceled: false,
+            file_paths: vec![path.to_string_lossy().to_string()],
+        },
+        None => OpenDialogResult {
+            canceled: true,
+            file_paths: Vec::new(),
+        },
+    }
+}
+
+#[tauri::command]
+fn dialog_save_file(options: Option<SaveDialogOptions>) -> SaveDialogResult {
+    let mut dlg = rfd::FileDialog::new();
+    if let Some(opts) = options {
+        if let Some(title) = opts.title {
+            dlg = dlg.set_title(title);
+        }
+        if let Some(default_path) = opts.default_path {
+            dlg = dlg.set_file_name(default_path);
+        }
+        if let Some(filters) = opts.filters {
+            for f in filters {
+                let ext_refs: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+                dlg = dlg.add_filter(f.name, &ext_refs);
+            }
+        }
+    } else {
+        dlg = dlg
+            .set_title("Save File")
+            .set_file_name("Untitled.comp")
+            .add_filter("Compositor Project (*.comp)", &["comp"])
+            .add_filter("PNG Image (*.png)", &["png"])
+            .add_filter("JPEG Image (*.jpg)", &["jpg", "jpeg"]);
+    }
+
+    match dlg.save_file() {
+        Some(path) => SaveDialogResult {
+            canceled: false,
+            file_path: Some(path.to_string_lossy().to_string()),
+        },
+        None => SaveDialogResult {
+            canceled: true,
+            file_path: None,
+        },
+    }
+}
+
+#[tauri::command]
+fn fs_read_file(file_path: String) -> FsReadResult {
+    match std::fs::read(&file_path) {
+        Ok(bytes) => FsReadResult {
+            success: true,
+            data: Some(BASE64.encode(&bytes)),
+            path: Some(file_path),
+            error: None,
+        },
+        Err(e) => FsReadResult {
+            success: false,
+            data: None,
+            path: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[tauri::command]
+fn fs_write_file(
+    file_path: String,
+    data: String,
+    watcher_state: State<'_, ProjectWatcherState>,
+) -> FsWriteResult {
+    let is_watched = watcher_state
+        .watched_path
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|p| p == std::path::Path::new(&file_path))
+        .unwrap_or(false);
+
+    if is_watched {
+        watcher_state.internal_save.store(true, Ordering::SeqCst);
+    }
+
+    let result = match BASE64.decode(&data) {
+        Ok(bytes) => match std::fs::write(&file_path, bytes) {
+            Ok(()) => FsWriteResult {
+                success: true,
+                path: Some(file_path),
+                error: None,
+            },
+            Err(e) => FsWriteResult {
+                success: false,
+                path: None,
+                error: Some(e.to_string()),
+            },
+        },
+        Err(e) => FsWriteResult {
+            success: false,
+            path: None,
+            error: Some(format!("Invalid base64 payload: {e}")),
+        },
+    };
+
+    if is_watched {
+        watcher_state.internal_save.store(false, Ordering::SeqCst);
+    }
+
+    result
+}
+
+/// Native Rust image decoding (TIFF, PSD, PSB, PNG, JPEG, WebP, BMP) via `compositor-format`.
+#[tauri::command]
+fn image_decode(file_path: String) -> DecodedImageResult {
+    let path = PathBuf::from(&file_path);
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Image")
+        .to_string();
+
+    match decode_image_file(&path) {
+        Ok(img) => DecodedImageResult {
+            success: true,
+            width: Some(img.width),
+            height: Some(img.height),
+            name: Some(name),
+            format: Some(img.format),
+            data: Some(BASE64.encode(&img.rgba)),
+            error: None,
+        },
+        Err(e) => DecodedImageResult {
+            success: false,
+            width: None,
+            height: None,
+            name: None,
+            format: None,
+            data: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Native Rust TIFF export via `compositor-format`.
+#[tauri::command]
+fn image_export_tiff(options: ExportTiffOptions) -> ExportTiffResult {
+    let default_name = options
+        .default_path
+        .unwrap_or_else(|| "Compositor_Export.tif".to_string());
+
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title("Export TIFF")
+        .set_file_name(&default_name)
+        .add_filter("TIFF Image (*.tif, *.tiff)", &["tif", "tiff"])
+        .save_file()
+    else {
+        return ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        };
+    };
+
+    let rgba = match BASE64.decode(&options.rgba_base64) {
+        Ok(b) => b,
+        Err(e) => {
+            return ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(format!("Invalid RGBA base64: {e}")),
+            };
+        }
+    };
+
+    match encode_tiff(&rgba, options.width, options.height) {
+        Ok(tiff_bytes) => match std::fs::write(&target_path, tiff_bytes) {
+            Ok(()) => ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            },
+            Err(e) => ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            },
+        },
+        Err(e) => ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[tauri::command]
+fn project_watch(
+    app: AppHandle,
+    file_path: Option<String>,
+    watcher_state: State<'_, ProjectWatcherState>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = watcher_state.watcher.lock() {
+        *guard = None;
+    }
+    if let Ok(mut path_guard) = watcher_state.watched_path.lock() {
+        *path_guard = None;
+    }
+
+    let Some(path_str) = file_path else {
+        return Ok(());
+    };
+    let path = PathBuf::from(&path_str);
+    if !path.exists() {
+        return Ok(());
+    }
+
+    let internal_flag = Arc::clone(&watcher_state.internal_save);
+    let emitted_path = path_str.clone();
+    let app_handle = app.clone();
+
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(event) = res {
+            if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_))
+                && !internal_flag.load(Ordering::SeqCst)
+            {
+                let _ = app_handle.emit("project-changed", &emitted_path);
+            }
+        }
+    })
+    .map_err(|e| e.to_string())?;
+
+    watcher
+        .watch(&path, RecursiveMode::NonRecursive)
+        .map_err(|e| e.to_string())?;
+
+    if let Ok(mut guard) = watcher_state.watcher.lock() {
+        *guard = Some(watcher);
+    }
+    if let Ok(mut path_guard) = watcher_state.watched_path.lock() {
+        *path_guard = Some(path);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn set_menu_state(
+    state: HashMap<String, bool>,
+    menu_items: State<'_, MenuCheckItems>,
+) -> Result<(), String> {
+    if let Ok(guard) = menu_items.items.lock() {
+        for (id, checked) in state {
+            if let Some(item) = guard.get(&id) {
+                let _ = item.set_checked(checked);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates and inspects a `.comp` project file using native `compositor-format`.
+#[tauri::command]
+fn comp_inspect(file_path: String) -> Result<serde_json::Value, String> {
+    let doc = CompPackage::load(&file_path).map_err(|e| e.to_string())?;
+    serde_json::to_value(&doc.manifest).map_err(|e| e.to_string())
+}
+
+/// Native Rust Rayon-accelerated Gaussian Blur (binary IPC via `tauri::ipc::Response`).
+#[tauri::command]
+fn rust_apply_gaussian_blur(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    radius: f32,
+    preserve_transparency: bool,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_gaussian_blur(&mut pixels, width, height, radius, preserve_transparency);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+/// Native Rust Rayon-accelerated Curves (binary IPC via `tauri::ipc::Response`).
+#[tauri::command]
+fn rust_apply_curves(
+    rgba_base64: String,
+    settings: CurvesSettings,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    settings.apply_to_rgba(&mut pixels);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+/// Native Rust Rayon-accelerated Levels adjustment.
+#[tauri::command]
+fn rust_apply_levels(
+    rgba_base64: String,
+    black_point: f32,
+    gamma: f32,
+    white_point: f32,
+    out_black: f32,
+    out_white: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_levels(
+        &mut pixels,
+        black_point,
+        gamma,
+        white_point,
+        out_black,
+        out_white,
+    );
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+/// Native Rust Dither filter.
+#[tauri::command]
+fn rust_apply_dither(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    method: String,
+    palette: String,
+    spread: f32,
+    chunky: usize,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    let m = match method.as_str() {
+        "bayer2" => DitherMethod::Bayer2,
+        "bayer8" => DitherMethod::Bayer8,
+        "floyd-steinberg" => DitherMethod::FloydSteinberg,
+        "atkinson" => DitherMethod::Atkinson,
+        _ => DitherMethod::Bayer4,
+    };
+    let p = match palette.as_str() {
+        "gray2" => DitherPalette::Gray2,
+        "color4" => DitherPalette::Color4,
+        _ => DitherPalette::Mono,
+    };
+    apply_dither(&mut pixels, width, height, m, p, spread, chunky);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+/// Native Rust Rayon-accelerated Porter-Duff/Photoshop blending.
+#[tauri::command]
+fn rust_blend_pixels(
+    dest_base64: String,
+    src_base64: String,
+    opacity: f32,
+    mode: String,
+) -> Result<tauri::ipc::Response, String> {
+    let mut dest = BASE64
+        .decode(&dest_base64)
+        .map_err(|e| format!("Invalid dest base64: {e}"))?;
+    let src = BASE64
+        .decode(&src_base64)
+        .map_err(|e| format!("Invalid src base64: {e}"))?;
+    if dest.len() != src.len() {
+        return Err("dest and src buffers must have identical byte length".into());
+    }
+    blend_pixels(&mut dest, &src, opacity, BlendMode::from_name(&mode));
+    Ok(tauri::ipc::Response::new(dest))
+}
+
+fn build_app_menu(
+    app: &AppHandle,
+    check_registry: &MenuCheckItems,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let item =
+        |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
+
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &item("new-canvas", "New Canvas…", Some("CmdOrCtrl+N"))?,
+            &item("open-file", "Open…", Some("CmdOrCtrl+O"))?,
+            &item("import-image", "Import Image…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("save-project", "Save", Some("CmdOrCtrl+S"))?,
+            &item("save-as-project", "Save As…", Some("CmdOrCtrl+Shift+S"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("export-png", "Export PNG…", Some("CmdOrCtrl+Shift+E"))?,
+            &item("export-jpeg", "Export JPEG…", Some("CmdOrCtrl+Alt+Shift+S"))?,
+            &item("export-tiff", "Export TIFF…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some("Exit"))?,
+        ],
+    )?;
+
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &item("undo", "Undo", Some("CmdOrCtrl+Z"))?,
+            &item("redo", "Redo", Some("CmdOrCtrl+Shift+Z"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("cut", "Cut", Some("CmdOrCtrl+X"))?,
+            &item("copy", "Copy", Some("CmdOrCtrl+C"))?,
+            &item("copy-merged", "Copy Merged", Some("CmdOrCtrl+Shift+C"))?,
+            &item("paste", "Paste", Some("CmdOrCtrl+V"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("free-transform", "Free Transform", Some("CmdOrCtrl+T"))?,
+            &item(
+                "fill-foreground",
+                "Fill Foreground Color",
+                Some("Alt+Backspace"),
+            )?,
+            &item(
+                "fill-background",
+                "Fill Background Color",
+                Some("CmdOrCtrl+Backspace"),
+            )?,
+            &item(
+                "content-aware-fill",
+                "Content-Aware Fill…",
+                Some("Shift+F5"),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("command-palette", "Command Palette…", Some("CmdOrCtrl+K"))?,
+            &item("keyboard-shortcuts", "Keyboard Shortcuts…", None)?,
+        ],
+    )?;
+
+    let image_menu = Submenu::with_items(
+        app,
+        "Image",
+        true,
+        &[
+            &item("filter-levels", "Levels…", Some("CmdOrCtrl+L"))?,
+            &item("filter-curves", "Curves…", Some("CmdOrCtrl+M"))?,
+            &item("filter-huesat", "Hue/Saturation…", Some("CmdOrCtrl+U"))?,
+            &item("filter-invert", "Invert", Some("CmdOrCtrl+I"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("canvas-size", "Canvas Size…", Some("CmdOrCtrl+Alt+C"))?,
+            &item("image-size", "Image Size…", Some("CmdOrCtrl+Alt+I"))?,
+            &item("image-trim", "Trim…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("flip-canvas-h", "Flip Canvas Horizontal", None)?,
+            &item("flip-canvas-v", "Flip Canvas Vertical", None)?,
+        ],
+    )?;
+
+    let layer_menu = Submenu::with_items(
+        app,
+        "Layer",
+        true,
+        &[
+            &item("new-layer", "New Blank Layer", Some("CmdOrCtrl+Shift+N"))?,
+            &item("duplicate-layer", "Duplicate Layer", Some("CmdOrCtrl+J"))?,
+            &item("delete-layer", "Delete Layer", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(
+                "toggle-clipping-mask",
+                "Create Clipping Mask",
+                Some("CmdOrCtrl+Alt+G"),
+            )?,
+            &item("add-layer-mask", "Add Layer Mask", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("group-layers", "Group Layers", Some("CmdOrCtrl+G"))?,
+            &item("merge-layers", "Merge Layers", Some("CmdOrCtrl+E"))?,
+            &item("flatten-image", "Flatten Image", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("layer-effects", "Layer Effects…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("flip-layer-h", "Flip Layer Horizontal", None)?,
+            &item("flip-layer-v", "Flip Layer Vertical", None)?,
+        ],
+    )?;
+
+    let select_menu = Submenu::with_items(
+        app,
+        "Select",
+        true,
+        &[
+            &item("select-all", "All", Some("CmdOrCtrl+A"))?,
+            &item("deselect", "Deselect", Some("CmdOrCtrl+D"))?,
+            &item(
+                "invert-selection",
+                "Inverse Selection",
+                Some("CmdOrCtrl+Shift+I"),
+            )?,
+            &item("select-subject", "Subject", None)?,
+            &item("remove-background", "Remove Background", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("select-feather", "Feather…", None)?,
+            &item("select-expand", "Expand…", None)?,
+            &item("select-contract", "Contract…", None)?,
+        ],
+    )?;
+
+    let filter_menu = Submenu::with_items(
+        app,
+        "Filter",
+        true,
+        &[
+            &item(
+                "filter-camera-raw",
+                "Camera Raw Filter…",
+                Some("CmdOrCtrl+Shift+A"),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("filter-gaussian-blur", "Gaussian Blur…", None)?,
+            &item("filter-motion-blur", "Motion Blur…", None)?,
+            &item("filter-add-noise", "Add Noise…", None)?,
+            &item("filter-film-grain", "Film Grain…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("filter-exposure", "Exposure…", None)?,
+            &item("filter-gradient-map", "Gradient Map…", None)?,
+        ],
+    )?;
+
+    let rulers_chk =
+        CheckMenuItem::with_id(app, "rulers", "Rulers", true, true, Some("CmdOrCtrl+R"))?;
+    let guides_chk =
+        CheckMenuItem::with_id(app, "guides", "Guides", true, true, Some("CmdOrCtrl+;"))?;
+    let grid_chk =
+        CheckMenuItem::with_id(app, "grid", "Show Grid", true, false, Some("CmdOrCtrl+'"))?;
+    let snap_chk =
+        CheckMenuItem::with_id(app, "snap", "Snap", true, true, Some("CmdOrCtrl+Shift+;"))?;
+    let snap_grid_chk =
+        CheckMenuItem::with_id(app, "snapGrid", "Snap To Grid", true, false, None::<&str>)?;
+
+    if let Ok(mut map) = check_registry.items.lock() {
+        map.insert("rulers".into(), rulers_chk.clone());
+        map.insert("guides".into(), guides_chk.clone());
+        map.insert("grid".into(), grid_chk.clone());
+        map.insert("snap".into(), snap_chk.clone());
+        map.insert("snapGrid".into(), snap_grid_chk.clone());
+    }
+
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &item("zoom-fit", "Fit Canvas", Some("CmdOrCtrl+0"))?,
+            &item("zoom-100", "Actual Pixels (100%)", Some("CmdOrCtrl+1"))?,
+            &item("zoom-in", "Zoom In", Some("CmdOrCtrl+="))?,
+            &item("zoom-out", "Zoom Out", Some("CmdOrCtrl+-"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &rulers_chk,
+            &guides_chk,
+            &grid_chk,
+            &item("grid-settings", "Grid Settings…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &snap_chk,
+            &snap_grid_chk,
+            &PredefinedMenuItem::separator(app)?,
+            &item("toggle-navigator", "Navigator", None)?,
+            &item("clear-guides", "Clear Guides", None)?,
+        ],
+    )?;
+
+    let help_menu = Submenu::with_items(
+        app,
+        "Help",
+        true,
+        &[&item("about", "About Compositor", None)?],
+    )?;
+
+    Menu::with_items(
+        app,
+        &[
+            &file_menu,
+            &edit_menu,
+            &image_menu,
+            &layer_menu,
+            &select_menu,
+            &filter_menu,
+            &view_menu,
+            &help_menu,
+        ],
+    )
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(ProjectWatcherState::default())
+        .manage(MenuCheckItems::default())
+        .setup(|app| {
+            let check_registry = app.state::<MenuCheckItems>();
+            let menu = build_app_menu(app.handle(), &check_registry)?;
+            app.set_menu(menu)?;
+
+            app.on_menu_event(|app_handle, event| {
+                let id = event.id().as_ref();
+                let (action, data) = match id {
+                    "rulers" | "guides" | "grid" | "snap" | "snapGrid" => {
+                        let checked = app_handle
+                            .state::<MenuCheckItems>()
+                            .items
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(id).and_then(|c| c.is_checked().ok()));
+                        let act = match id {
+                            "rulers" => "toggle-rulers",
+                            "guides" => "toggle-guides",
+                            "grid" => "toggle-grid",
+                            "snap" => "toggle-snap",
+                            _ => "toggle-snap-grid",
+                        };
+                        (act.to_string(), checked.map(serde_json::Value::Bool))
+                    }
+                    other => (other.to_string(), None),
+                };
+                let _ = app_handle.emit("menu-action", MenuActionPayload { action, data });
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            window_minimize,
+            window_maximize,
+            window_close,
+            dialog_open_file,
+            dialog_save_file,
+            fs_read_file,
+            fs_write_file,
+            image_decode,
+            image_export_tiff,
+            project_watch,
+            set_menu_state,
+            comp_inspect,
+            rust_apply_gaussian_blur,
+            rust_apply_curves,
+            rust_apply_levels,
+            rust_apply_dither,
+            rust_blend_pixels,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Compositor Tauri application");
+}
