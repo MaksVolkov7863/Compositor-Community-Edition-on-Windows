@@ -456,17 +456,21 @@ class CompositorEngine {
         tempCtx.save();
         tempCtx.globalAlpha = lower.opacity;
         tempCtx.globalCompositeOperation = this.mapBlendMode(lower.blendMode);
-        tempCtx.drawImage(lower.canvas, lower.x, lower.y);
+        tempCtx.drawImage(this.maskedSurface(lower), lower.x, lower.y);
         tempCtx.restore();
 
         // Draw upper
         tempCtx.save();
         tempCtx.globalAlpha = upper.opacity;
         tempCtx.globalCompositeOperation = this.mapBlendMode(upper.blendMode);
-        tempCtx.drawImage(upper.canvas, upper.x, upper.y);
+        tempCtx.drawImage(this.maskedSurface(upper), upper.x, upper.y);
         tempCtx.restore();
 
         // Replace lower with merged
+        // Both masks have already been baked into the merged pixels.
+        lower.hasMask = false;
+        lower.maskCanvas = lower.maskCtx = lower.maskPlacement = null;
+        lower.maskLinked = true;
         lower.canvas = tempCanvas;
         lower.ctx = tempCtx;
         lower.x = 0;
@@ -524,14 +528,39 @@ class CompositorEngine {
         this.notifyUI();
     }
 
+    // Independent mask transforms are expressed in document coordinates.
+    // Undo the layer transform before drawing into its local pixel grid.
+    drawMask(ctx, layer, local = false) {
+        const p = layer.maskPlacement;
+        if (!p && local) {
+            ctx.drawImage(layer.maskCanvas, 0, 0);
+            return;
+        }
+        const { x, y } = this.maskPosition(layer);
+        const t = p || layer;
+        const w = t.size?.[0] ?? t.width ?? layer.width;
+        const h = t.size?.[1] ?? t.height ?? layer.height;
+        ctx.save();
+        if (local) {
+            ctx.translate(layer.width / 2, layer.height / 2);
+            ctx.scale(layer.flipX ? -1 : 1, layer.flipY ? -1 : 1);
+            ctx.rotate(-(layer.rotation || 0) * Math.PI / 180);
+            ctx.translate(-layer.x - layer.width / 2, -layer.y - layer.height / 2);
+        }
+        ctx.translate(x + w / 2, y + h / 2);
+        ctx.rotate((t.rotation || 0) * Math.PI / 180);
+        ctx.scale(t.flipX ? -1 : 1, t.flipY ? -1 : 1);
+        ctx.drawImage(layer.maskCanvas, -w / 2, -h / 2, w, h);
+        ctx.restore();
+    }
+
     maskedSurface(layer) {
         if (!layer.hasMask || !layer.maskEnabled || !layer.maskCanvas) return layer.canvas;
         const surface = this.createCanvas(layer.width, layer.height);
         const ctx = surface.getContext('2d');
-        const pos = this.maskPosition(layer);
         ctx.drawImage(layer.canvas, 0, 0);
         ctx.globalCompositeOperation = 'destination-in';
-        ctx.drawImage(layer.maskCanvas, pos.x - layer.x, pos.y - layer.y);
+        this.drawMask(ctx, layer, true);
         return surface;
     }
 
@@ -582,8 +611,7 @@ class CompositorEngine {
             if (mLayer && mLayer.hasMask && mLayer.maskCanvas) {
                 this.ctx.fillStyle = '#000000';
                 this.ctx.fillRect(0, 0, this.width, this.height);
-                const pos = this.maskPosition(mLayer);
-                this.ctx.drawImage(mLayer.maskCanvas, pos.x, pos.y);
+                this.drawMask(this.ctx, mLayer);
                 this.renderOverlay();
                 return;
             }
@@ -2143,6 +2171,7 @@ class CompositorEngine {
         const dy = -rect.y;
 
         for (const layer of this.layers) {
+            if (layer.maskPlacement) this.shiftMask(layer, dx, dy);
             layer.x += dx;
             layer.y += dy;
             if (layer.movie) {
@@ -2569,6 +2598,7 @@ class CompositorEngine {
         }
 
         for (const layer of this.layers) {
+            if (layer.maskPlacement) this.shiftMask(layer, dx, dy);
             layer.x += dx;
             layer.y += dy;
         }
@@ -2602,6 +2632,14 @@ class CompositorEngine {
         this.height = Math.max(1, Math.min(30000, newHeight));
 
         for (const layer of this.layers) {
+            if (layer.maskPlacement) {
+                const { x, y } = this.maskPosition(layer);
+                this.shiftMask(layer, x * (scaleX - 1), y * (scaleY - 1));
+                const p = layer.maskPlacement;
+                if (Array.isArray(p.size)) p.size = [p.size[0] * scaleX, p.size[1] * scaleY];
+                if (Number.isFinite(p.width)) p.width *= scaleX;
+                if (Number.isFinite(p.height)) p.height *= scaleY;
+            }
             layer.x = Math.round(layer.x * scaleX);
             layer.y = Math.round(layer.y * scaleY);
             const newLayerW = Math.max(1, Math.round(layer.width * scaleX));
@@ -2656,6 +2694,7 @@ class CompositorEngine {
         this.height = clampedH;
 
         for (const layer of this.layers) {
+            if (layer.maskPlacement) this.shiftMask(layer, -clampedX, -clampedY);
             layer.x -= clampedX;
             layer.y -= clampedY;
             if (layer.movie) {
@@ -4334,9 +4373,8 @@ class CompositorEngine {
         const out = outData.data;
         let maskData = null;
         if (layer.hasMask && layer.maskEnabled && layer.maskCanvas) {
-            const pos = this.maskPosition(layer);
             const maskCtx = this.createCanvas(w, h).getContext('2d');
-            maskCtx.drawImage(layer.maskCanvas, pos.x, pos.y);
+            this.drawMask(maskCtx, layer);
             maskData = maskCtx.getImageData(0, 0, w, h).data;
         }
         for (let i = 0; i < out.length; i += 4) {
@@ -4886,7 +4924,7 @@ class CompositorEngine {
             outCtx.save();
             outCtx.globalAlpha = layer.opacity;
             outCtx.globalCompositeOperation = this.mapBlendMode(layer.blendMode);
-            outCtx.drawImage(layer.canvas, layer.x, layer.y);
+            outCtx.drawImage(this.maskedSurface(layer), layer.x, layer.y);
             outCtx.restore();
         }
 
@@ -4919,7 +4957,7 @@ class CompositorEngine {
             outCtx.save();
             outCtx.globalAlpha = layer.opacity;
             outCtx.globalCompositeOperation = this.mapBlendMode(layer.blendMode);
-            outCtx.drawImage(layer.canvas, layer.x, layer.y);
+            outCtx.drawImage(this.maskedSurface(layer), layer.x, layer.y);
             outCtx.restore();
         }
 
@@ -4947,7 +4985,7 @@ class CompositorEngine {
             outCtx.save();
             outCtx.globalAlpha = layer.opacity;
             outCtx.globalCompositeOperation = this.mapBlendMode(layer.blendMode);
-            outCtx.drawImage(layer.canvas, layer.x, layer.y);
+            outCtx.drawImage(this.maskedSurface(layer), layer.x, layer.y);
             outCtx.restore();
         }
 
@@ -5071,7 +5109,9 @@ class CompositorEngine {
         }
 
         if (layer.hasMask && layer.maskCanvas) {
-            refinedMask = VisionSegmentation.combineWithExisting(refinedMask, layer.maskCanvas, layer.width, layer.height);
+            const existing = this.createCanvas(layer.width, layer.height);
+            this.drawMask(existing.getContext('2d'), layer, true);
+            refinedMask = VisionSegmentation.combineWithExisting(refinedMask, existing, layer.width, layer.height);
         }
 
         // Apply as raster layer mask

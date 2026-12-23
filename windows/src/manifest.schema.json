@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CompositorProjectManifest",
-  "description": "Schema definition for Compositor .comp project manifest.json (versions 1 through 9+)",
+  "description": "Schema definition for Compositor .comp project manifest.json (versions 1 through 25)",
   "type": "object",
   "required": [
     "format",
@@ -16,7 +16,7 @@
     "version": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 9
+      "maximum": 25
     },
     "uuid": {
       "type": "string"
@@ -138,6 +138,13 @@
           },
           "maskFile": {
             "type": "string"
+          },
+          "maskLinked": {
+            "type": "boolean"
+          },
+          "maskPlacement": {
+            "type": "object",
+            "description": "Absolute mask transform in document coordinates."
           },
           "maskEnabled": {
             "type": "boolean"

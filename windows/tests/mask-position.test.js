@@ -48,3 +48,20 @@ test('both project readers retain detached mask metadata', async () => {
         }
     } finally { Store.loadImage = original; }
 });
+
+test('crop, canvas and image resize move detached mask coordinates with the document', () => {
+    const e = Engine.createHeadless(20, 20);
+    const l = e.addLayer('mask');
+    e.addMaskToLayer(l);
+    e.toggleMaskLink(l);
+    e.shiftMask(l, 4, 3);
+    e.crop(2, 1, 16, 16);
+    assert.deepEqual(e.maskPosition(l), { x: 2, y: 2 });
+    e.resizeCanvas(20, 20, 4);
+    assert.deepEqual(e.maskPosition(l), { x: 4, y: 4 });
+    e.resizeImage(40, 60);
+    assert.deepEqual(e.maskPosition(l), { x: 8, y: 12 });
+    assert.deepEqual(l.maskPlacement.size, [40, 60]);
+    e.undo();
+    assert.deepEqual(e.getActiveLayer().maskPlacement.size, [20, 20]);
+});
