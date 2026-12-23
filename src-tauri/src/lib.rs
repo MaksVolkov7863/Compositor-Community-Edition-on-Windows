@@ -1830,6 +1830,19 @@ fn run_pixel_operation(
                 spec["contiguous"].as_bool().unwrap_or(true),
             )))
         }
+        "color_range" => {
+            let target: [u8; 3] =
+                serde_json::from_value(spec["target"].clone()).map_err(parse_error)?;
+            return Ok(tauri::ipc::Response::new(
+                compositor_render::select_color_range(
+                    &pixels,
+                    width,
+                    height,
+                    target,
+                    number("fuzziness").clamp(1.0, 255.0),
+                ),
+            ));
+        }
         "clone_stamp" => apply_clone_stamp(
             &mut pixels,
             width,
@@ -2302,6 +2315,9 @@ fn build_app_menu(
                 Some("CmdOrCtrl+Shift+I"),
             )?,
             &item("select-subject", "Subject", None)?,
+            &item("select-color-range", "Color Range…", None)?,
+            &item("select-layer-pixels", "Layer's Pixels", None)?,
+            &item("select-mask-black", "Mask's Black Areas", None)?,
             &item("remove-background", "Remove Background", None)?,
             &item("vision-models", "Vision AI Models…", None)?,
             &PredefinedMenuItem::separator(app)?,

@@ -183,3 +183,58 @@ pub fn grow_mask(mask: &[u8], width: u32, height: u32, radius: f64) -> Vec<u8> {
     let horiz = box_pass(mask, w, h, r, true, op);
     box_pass(&horiz, w, h, r, false, op)
 }
+
+/// Selects pixels whose RGB color is within `fuzziness` (0..255) of `target`,
+/// using a smooth falloff zone around the threshold and weighting by pixel alpha.
+pub fn select_color_range(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    target: [u8; 3],
+    fuzziness: f32,
+) -> Vec<u8> {
+    let count = width as usize * height as usize;
+    let mut out = vec![0u8; count];
+    if count == 0 || pixels.len() < count * 4 {
+        return out;
+    }
+    let tol = fuzziness.clamp(1.0, 255.0);
+    let inner = tol * 0.5;
+    let outer = tol * 1.5;
+    let span = (outer - inner).max(1.0);
+    let [tr, tg, tb] = [target[0] as f32, target[1] as f32, target[2] as f32];
+    for (idx, dst) in out.iter_mut().enumerate() {
+        let p = &pixels[idx * 4..idx * 4 + 4];
+        if p[3] == 0 {
+            continue;
+        }
+        let dr = p[0] as f32 - tr;
+        let dg = p[1] as f32 - tg;
+        let db = p[2] as f32 - tb;
+        let dist = (dr * dr + dg * dg + db * db).sqrt();
+        let weight = if dist <= inner {
+            1.0
+        } else if dist >= outer {
+            0.0
+        } else {
+            1.0 - (dist - inner) / span
+        };
+        *dst = ((weight * p[3] as f32).round().clamp(0.0, 255.0)) as u8;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_range_isolates_matching_pixels() {
+        // 3 pixels: exact red, dark red, pure blue
+        let rgba = [255, 0, 0, 255, 220, 10, 10, 255, 0, 0, 255, 255];
+        let mask = select_color_range(&rgba, 3, 1, [255, 0, 0], 40.0);
+        assert_eq!(mask[0], 255);
+        assert!(mask[1] > 100 && mask[1] < 255);
+        assert_eq!(mask[2], 0);
+    }
+}

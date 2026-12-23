@@ -46,7 +46,8 @@ pub use lens::{
     VolumetricLightSettings,
 };
 pub use selection::{
-    feather_mask, grow_mask, invert_mask, mask_bounds, rasterize_polygon, MaskBounds,
+    feather_mask, grow_mask, invert_mask, mask_bounds, rasterize_polygon, select_color_range,
+    MaskBounds,
 };
 pub use tile::{Tile, TileCoord, TileMap, TILE_BYTES, TILE_SIZE};
 pub use tools::{

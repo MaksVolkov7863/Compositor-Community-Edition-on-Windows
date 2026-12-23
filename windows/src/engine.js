@@ -1019,12 +1019,32 @@ class CompositorEngine {
                 this.sampleColorAt(docX, docY);
                 break;
 
+            case 'clone':
+                if (alt) {
+                    this.samplePoint = { x: docX, y: docY };
+                    this.notifyStatus(`Clone source set to (${Math.round(docX)}, ${Math.round(docY)})`);
+                } else if (this.samplePoint && activeLayer) {
+                    this.applyCloneStamp(docX, docY);
+                } else {
+                    this.notifyStatus('Hold Alt and click to set Clone Stamp source first.');
+                }
+                break;
+
             case 'heal':
                 if (alt) {
                     this.samplePoint = { x: docX, y: docY };
                     this.notifyStatus(`Sample point set to (${Math.round(docX)}, ${Math.round(docY)})`);
-                } else if (this.samplePoint && activeLayer) {
-                    this.applyCloneStamp(docX, docY);
+                } else if (activeLayer) {
+                    const radius = Math.max(2, (this.toolSettings.spotHealing?.size || 24) / 2);
+                    this.applySpotHealing(docX, docY, radius);
+                }
+                break;
+
+            case 'blur':
+                if (activeLayer) {
+                    const radius = Math.max(2, (this.toolSettings.brush?.size || 24) / 2);
+                    const targetMask = !!(activeLayer.hasMask && (this.isMaskAlone || this.maskMoveTarget === activeLayer));
+                    this.applyBlurBrush(docX, docY, radius, 0.8, targetMask);
                 }
                 break;
 
@@ -1149,9 +1169,26 @@ class CompositorEngine {
                 }
                 break;
 
-            case 'heal':
+            case 'clone':
                 if (this.samplePoint && activeLayer) {
                     this.applyCloneStamp(docX, docY);
+                    this.render();
+                }
+                break;
+
+            case 'heal':
+                if (activeLayer && !alt) {
+                    const radius = Math.max(2, (this.toolSettings.spotHealing?.size || 24) / 2);
+                    this.applySpotHealing(docX, docY, radius);
+                    this.render();
+                }
+                break;
+
+            case 'blur':
+                if (activeLayer) {
+                    const radius = Math.max(2, (this.toolSettings.brush?.size || 24) / 2);
+                    const targetMask = !!(activeLayer.hasMask && (this.isMaskAlone || this.maskMoveTarget === activeLayer));
+                    this.applyBlurBrush(docX, docY, radius, 0.8, targetMask);
                     this.render();
                 }
                 break;
@@ -1203,8 +1240,12 @@ class CompositorEngine {
                 }
                 this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
                 break;
+            case 'clone':
+                this.recordHistory('CLONE stroke');
+                break;
             case 'heal':
-                this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
+            case 'blur':
+                // applySpotHealing / applyBlurBrush record their own history steps when applied
                 break;
 
             case 'pen':
@@ -1357,7 +1398,27 @@ class CompositorEngine {
         const lx0 = x0 - layer.x, ly0 = y0 - layer.y;
         const lx1 = x1 - layer.x, ly1 = y1 - layer.y;
 
+        const rust = this._rustBackend();
+        if (rust && typeof rust.paintGradient === 'function') {
+            const fromRgb = this.hexToRgb(this.foregroundColor || '#ffffff');
+            const toRgb = this.hexToRgb(this.backgroundColor || '#000000');
+            const mask = this._activeMaskForLayer(layer);
+            const gradientSpec = {
+                start: [lx0, ly0],
+                end: [lx1, ly1],
+                from: [fromRgb.r | 0, fromRgb.g | 0, fromRgb.b | 0],
+                to: [toRgb.r | 0, toRgb.g | 0, toRgb.b | 0],
+                radial: this.toolSettings.gradient?.type === 'radial'
+            };
+            if (this._applyRustPixelOp(layer, 'Gradient', (r, px) =>
+                r.paintGradient(px, layer.width, layer.height, gradientSpec, mask)
+            )) return;
+        }
+
         const ctx = layer.ctx;
+        const mask = this._activeMaskForLayer(layer);
+        const before = mask ? new Uint8ClampedArray(ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
+
         ctx.save();
         let grad;
         if (this.toolSettings.gradient.type === 'radial') {
@@ -1371,15 +1432,38 @@ class CompositorEngine {
         grad.addColorStop(1, this.backgroundColor);
         ctx.fillStyle = grad;
 
-        if (this.selection && this.selectionPath) {
-            ctx.save();
+        if (!mask && this.selection && this.selectionPath) {
             ctx.translate(-layer.x, -layer.y);
             ctx.clip(this.selectionPath);
-            ctx.restore();
+            ctx.translate(layer.x, layer.y);
         }
 
         ctx.fillRect(0, 0, layer.width, layer.height);
         ctx.restore();
+
+        if (mask && before) {
+            const img = ctx.getImageData(0, 0, layer.width, layer.height);
+            const d = img.data;
+            for (let i = 0; i < mask.length; i++) {
+                const a = mask[i] / 255;
+                if (a >= 1) continue;
+                const p = i * 4;
+                if (a <= 0) {
+                    d[p] = before[p];
+                    d[p + 1] = before[p + 1];
+                    d[p + 2] = before[p + 2];
+                    d[p + 3] = before[p + 3];
+                } else {
+                    const inv = 1 - a;
+                    d[p] = Math.round(d[p] * a + before[p] * inv);
+                    d[p + 1] = Math.round(d[p + 1] * a + before[p + 1] * inv);
+                    d[p + 2] = Math.round(d[p + 2] * a + before[p + 2] * inv);
+                    d[p + 3] = Math.round(d[p + 3] * a + before[p + 3] * inv);
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+        }
+
         this.recordHistory('Gradient');
     }
 
@@ -1553,9 +1637,37 @@ class CompositorEngine {
         this.render();
     }
 
+    _runNativeSelectionOp(type, promiseFactory, extra = {}) {
+        const seq = (this._selectionSeq = (this._selectionSeq || 0) + 1);
+        const opQueue = this._ensureOpQueue();
+        const w = this.width, h = this.height;
+        const run = async () => {
+            const mask = await promiseFactory();
+            if (seq !== this._selectionSeq || this.opQueue !== opQueue) return false;
+            if (!mask || mask.length !== w * h) return false;
+            this.setMaskSelection(mask, type, extra);
+            this.renderOverlay();
+            this.notifyUI();
+            return true;
+        };
+        const task = opQueue
+            ? opQueue.enqueue({ label: `Selection ${type}` }, () => run())
+            : run();
+        task.catch(err => {
+            if (this.opQueue === opQueue) this.notifyStatus(`Selection ${type} failed: ${err}`);
+        });
+        return true;
+    }
+
     invertSelection() {
-        if (!this.selection) return;
+        if (!this.selection) return false;
         const mask = this.selectionMask();
+        const rust = this._rustBackend();
+        if (mask && rust && typeof rust.selectionOp === 'function') {
+            return this._runNativeSelectionOp('inverse', () =>
+                rust.selectionOp(mask, this.width, this.height, 'invert', 0)
+            );
+        }
         // Invert path using evenodd filling
         const path = new Path2D();
         path.rect(0, 0, this.width, this.height);
@@ -1565,12 +1677,89 @@ class CompositorEngine {
             const bounds = maskBounds(inverted, this.width, this.height, 128);
             if (!bounds) {
                 this.deselect();
-                return;
+                return true;
             }
             this.selection = { type: 'inverse', mask: inverted, width: this.width, height: this.height, bounds };
         }
         this.selectionPath = path;
         this.render();
+        return true;
+    }
+
+    selectColorRange(colorHexOrRgb = null, fuzziness = 40) {
+        const rgb = Array.isArray(colorHexOrRgb)
+            ? { r: colorHexOrRgb[0], g: colorHexOrRgb[1], b: colorHexOrRgb[2] }
+            : (colorHexOrRgb && typeof colorHexOrRgb === 'object'
+                ? colorHexOrRgb
+                : this.hexToRgb(colorHexOrRgb || this.foregroundColor || '#ffffff'));
+        const target = [rgb.r | 0, rgb.g | 0, rgb.b | 0];
+        const w = this.width, h = this.height;
+        const data = this.ctx.getImageData(0, 0, w, h).data;
+
+        const rust = this._rustBackend();
+        if (rust && typeof rust.selectColorRange === 'function') {
+            return this._runNativeSelectionOp('color-range', () =>
+                rust.selectColorRange(data, w, h, target, fuzziness)
+            );
+        }
+
+        const tol = Math.max(1, Math.min(255, Number(fuzziness) || 40));
+        const inner = tol * 0.5;
+        const outer = tol * 1.5;
+        const span = Math.max(1, outer - inner);
+        const mask = new Uint8Array(w * h);
+        for (let i = 0; i < w * h; i++) {
+            const p = i * 4;
+            if (data[p + 3] === 0) continue;
+            const dist = Math.hypot(data[p] - target[0], data[p + 1] - target[1], data[p + 2] - target[2]);
+            const weight = dist <= inner ? 1 : (dist >= outer ? 0 : 1 - (dist - inner) / span);
+            mask[i] = Math.round(weight * data[p + 3]);
+        }
+        return this.setMaskSelection(mask, 'color-range');
+    }
+
+    selectLayerPixels(layerId = null) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const w = this.width, h = this.height;
+        const data = layer.ctx.getImageData(0, 0, layer.width, layer.height).data;
+        const mask = new Uint8Array(w * h);
+        const ox = Math.round(layer.x || 0);
+        const oy = Math.round(layer.y || 0);
+        for (let y = 0; y < layer.height; y++) {
+            const dy = oy + y;
+            if (dy < 0 || dy >= h) continue;
+            for (let x = 0; x < layer.width; x++) {
+                const dx = ox + x;
+                if (dx < 0 || dx >= w) continue;
+                mask[dy * w + dx] = data[(y * layer.width + x) * 4 + 3];
+            }
+        }
+        return this.setMaskSelection(mask, 'layer-pixels');
+    }
+
+    selectMaskBlackAreas(layerId = null) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
+        if (!layer || !layer.hasMask || !layer.maskCtx) return false;
+        const w = this.width, h = this.height;
+        const data = layer.maskCtx.getImageData(0, 0, layer.width, layer.height).data;
+        const mask = new Uint8Array(w * h);
+        const pos = this.maskPosition(layer);
+        const ox = Math.round(pos.x || 0);
+        const oy = Math.round(pos.y || 0);
+        for (let y = 0; y < layer.height; y++) {
+            const dy = oy + y;
+            if (dy < 0 || dy >= h) continue;
+            for (let x = 0; x < layer.width; x++) {
+                const dx = ox + x;
+                if (dx < 0 || dx >= w) continue;
+                const p = (y * layer.width + x) * 4;
+                // Mask alpha/luminance: black (0) -> selected (255), white (255) -> unselected (0)
+                const val = data[p + 3] < 255 ? data[p + 3] : Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
+                mask[dy * w + dx] = 255 - val;
+            }
+        }
+        return this.setMaskSelection(mask, 'mask-black');
     }
 
     magicWandSelect(x, y, tolerance = 32, contiguous = true) {
@@ -1582,15 +1771,9 @@ class CompositorEngine {
 
         const rust = this._rustBackend();
         if (rust && rust.magicWand) {
-            rust.magicWand(data, w, h, sx, sy, tolerance, contiguous)
-                .then((mask) => {
-                    if (mask && mask.length === w * h) {
-                        this.setMaskSelection(mask, 'wand');
-                        this.renderOverlay();
-                        this.notifyUI();
-                    }
-                })
-                .catch((err) => console.error('Rust Magic Wand failed:', err));
+            this._runNativeSelectionOp('wand', () =>
+                rust.magicWand(data, w, h, sx, sy, tolerance, contiguous)
+            );
             return;
         }
 
@@ -5489,8 +5672,15 @@ class CompositorEngine {
     growSelection(radius) {
         const mask = this.selectionMask();
         if (!mask || !radius) return false;
+        const type = this.selection.type;
+        const rust = this._rustBackend();
+        if (rust && typeof rust.selectionOp === 'function') {
+            return this._runNativeSelectionOp(type, () =>
+                rust.selectionOp(mask, this.width, this.height, 'grow', radius)
+            );
+        }
         const grown = growMask(mask, this.width, this.height, radius);
-        this.setMaskSelection(grown, this.selection.type);
+        this.setMaskSelection(grown, type);
         return true;
     }
 
@@ -5501,7 +5691,15 @@ class CompositorEngine {
         const mask = this.selection.mask || this.selectionMask();
         if (!mask) return false;
         const type = this.selection.type;
-        const feathered = featherMask(mask, w, h, Math.max(1, radius));
+        const r = Math.max(1, radius);
+        const rust = this._rustBackend();
+        if (w === this.width && h === this.height && rust && typeof rust.selectionOp === 'function') {
+            return this._runNativeSelectionOp(type, () =>
+                rust.selectionOp(mask, w, h, 'feather', r),
+                { feather: radius }
+            );
+        }
+        const feathered = featherMask(mask, w, h, r);
         if (w === this.width && h === this.height) {
             if (!this.setMaskSelection(feathered, type)) return true;
         } else {

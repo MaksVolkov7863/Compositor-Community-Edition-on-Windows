@@ -97,6 +97,9 @@
                         <div class="dropdown-item" onclick="triggerAction('deselect')">Deselect<span class="shortcut">Ctrl+D</span></div>
                         <div class="dropdown-item" onclick="triggerAction('invert-selection')">Inverse<span class="shortcut">Ctrl+Shift+I</span></div>
                         <div class="dropdown-item" onclick="triggerAction('select-subject')">Subject<span class="shortcut">Ctrl+Alt+A</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('select-color-range')">Color Range…</div>
+                        <div class="dropdown-item" onclick="triggerAction('select-layer-pixels')">Layer's Pixels</div>
+                        <div class="dropdown-item" onclick="triggerAction('select-mask-black')">Mask's Black Areas</div>
                         <div class="dropdown-item" onclick="triggerAction('vision-models')">Vision AI Models…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('select-feather')">Feather…</div>
@@ -216,8 +219,14 @@
             <button class="tool-btn" data-tool="eraser" title="Eraser Tool (E)">
                 <svg viewBox="0 0 24 24"><path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zm-7.07 15.55l3.54-3.54-4.24-4.24-3.54 3.54 4.24 4.24z"/></svg>
             </button>
-            <button class="tool-btn" data-tool="heal" title="Clone Stamp / Healing (S)">
+            <button class="tool-btn" data-tool="clone" title="Clone Stamp Tool (S) — Alt+Click to sample">
                 <svg viewBox="0 0 24 24"><path d="M12 2a4 4 0 0 0-4 4c0 1.95 1.4 3.57 3.25 3.92L10 16H6v4h12v-4h-4l-1.25-6.08A4.002 4.002 0 0 0 12 2zm0 2a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="heal" title="Spot Healing Brush (J)">
+                <svg viewBox="0 0 24 24"><path d="M19.07 4.93a4 4 0 0 0-5.66 0l-8.48 8.48a4 4 0 0 0 5.66 5.66l8.48-8.48a4 4 0 0 0 0-5.66zm-7.07 7.07a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="blur" title="Blur Brush Tool">
+                <svg viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
             </button>
             <button class="tool-btn" data-tool="gradient" title="Gradient Tool (G)">
                 <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5V5h14v14z"/><path d="M7 7h10v2H7zm0 4h10v2H7zm0 4h10v2H7z" opacity=".3"/></svg>
@@ -1983,26 +1992,40 @@
 
         let selectionValueMode = 'feather';
         function openSelectionValueModal(mode) {
-            if (!engine.selection) {
+            if (mode !== 'color-range' && !engine.selection) {
                 engine.notifyStatus('Make a selection first.');
                 return;
             }
             selectionValueMode = mode;
-            const titles = { feather: 'Feather Selection', expand: 'Expand Selection', contract: 'Contract Selection' };
-            document.getElementById('selectionValueTitle').textContent = titles[mode];
-            document.getElementById('selectionValueLabel').textContent = mode === 'feather' ? 'Radius:' : (mode === 'expand' ? 'Expand By:' : 'Contract By:');
+            const titles = {
+                feather: 'Feather Selection',
+                expand: 'Expand Selection',
+                contract: 'Contract Selection',
+                'color-range': 'Select Color Range'
+            };
+            document.getElementById('selectionValueTitle').textContent = titles[mode] || 'Selection';
+            document.getElementById('selectionValueLabel').textContent = mode === 'feather'
+                ? 'Radius:'
+                : (mode === 'expand' ? 'Expand By:' : (mode === 'color-range' ? 'Fuzziness (1–255):' : 'Contract By:'));
+            if (mode === 'color-range') {
+                document.getElementById('selectionValueInput').value = 40;
+            }
             openModal('modalSelectionValue');
         }
 
         function confirmSelectionValue() {
             const value = Math.max(1, parseInt(document.getElementById('selectionValueInput').value) || 1);
             let ok = true;
-            if (selectionValueMode === 'feather') {
+            if (selectionValueMode === 'color-range') {
+                ok = engine.selectColorRange(engine.foregroundColor, value);
+                if (!ok) engine.notifyStatus('No pixels matched the foreground color range.');
+            } else if (selectionValueMode === 'feather') {
                 ok = engine.featherSelection(value);
+                if (!ok) engine.notifyStatus('Make a selection first.');
             } else {
                 ok = engine.growSelection(selectionValueMode === 'expand' ? value : -value);
+                if (!ok) engine.notifyStatus('Make a selection first.');
             }
-            if (!ok) engine.notifyStatus('Make a selection first.');
             engine.render();
             closeModal('modalSelectionValue');
         }
@@ -2979,6 +3002,13 @@
                 case 'deselect': engine.deselect(); break;
                 case 'invert-selection': engine.invertSelection(); break;
                 case 'select-subject': runVision('select'); break;
+                case 'select-color-range': openSelectionValueModal('color-range'); break;
+                case 'select-layer-pixels':
+                    if (!engine.selectLayerPixels()) engine.notifyStatus('Active layer has no opaque pixels.');
+                    break;
+                case 'select-mask-black':
+                    if (!engine.selectMaskBlackAreas()) engine.notifyStatus('Active layer has no black mask areas.');
+                    break;
                 case 'remove-background': runVision('remove'); break;
                 case 'vision-models': openVisionModelsModal(); break;
                 case 'select-feather': openSelectionValueModal('feather'); break;

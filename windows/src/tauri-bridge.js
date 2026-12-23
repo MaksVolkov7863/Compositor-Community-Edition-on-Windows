@@ -137,6 +137,8 @@
             invokeRawFilter(rgba, { op: 'gradient', width, height, gradient }, mask),
         selectionOp: async (bytes, width, height, op, radius) =>
             new Uint8Array((await invokeRawFilter(bytes, { op: 'selection_' + op, width, height, radius })).buffer),
+        selectColorRange: async (rgba, width, height, target, fuzziness = 40) =>
+            new Uint8Array((await invokeRawFilter(rgba, { op: 'color_range', width, height, target, fuzziness })).buffer),
 
         applyGaussianBlur: (rgba, width, height, radius, preserveTransparency = true, mask = null) =>
             invokeRawFilter(rgba, { op: 'gaussian_blur', width, height, radius, preserveTransparency }, mask),
