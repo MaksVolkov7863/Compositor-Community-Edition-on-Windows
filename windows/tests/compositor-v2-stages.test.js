@@ -253,6 +253,18 @@ describe('Compositor 2.x Stage 2 & Stage 3 Pipeline', () => {
         eng.pointerMove(14, 12);
         eng.pointerUp();
         assert.equal(eng.commitInteractiveSession(), true);
+
+        // 4. duplicateLayer preserves movie, gif, and filterLayerSettings
+        const mv = eng.addMovieLayer({ sourcePath: '/clips/a.mp4', width: 24, height: 24, durationSec: 5, fps: 30 });
+        const mvCopy = eng.duplicateLayer(mv.id);
+        assert.equal(mvCopy.movie.sourcePath, '/clips/a.mp4');
+        mvCopy.movie.muted = true;
+        assert.equal(mv.movie.muted, false);
+
+        const fx = eng.addFilterLayer('pixelate', { cellSize: 6 });
+        const fxCopy = eng.duplicateLayer(fx.id);
+        assert.equal(fxCopy.isFilterLayer, true);
+        assert.equal(fxCopy.filterLayerSettings.params.cellSize, 6);
     });
 });
 

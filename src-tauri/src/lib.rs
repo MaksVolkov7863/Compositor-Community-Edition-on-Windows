@@ -1974,6 +1974,7 @@ fn build_app_menu(
             &item("export-gif", "Export Animated GIF…", None)?,
             &item("export-tiff", "Export TIFF…", None)?,
             &PredefinedMenuItem::separator(app)?,
+            &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
             &PredefinedMenuItem::quit(app, Some("Exit"))?,
         ],
     )?;

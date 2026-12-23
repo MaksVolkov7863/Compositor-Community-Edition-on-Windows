@@ -251,6 +251,21 @@ class CompositorEngine {
             dup.shapeCornerRadius = active.shapeCornerRadius;
         }
         if (active.effects) dup.effects = JSON.parse(JSON.stringify(active.effects));
+        if (active.isFilterLayer && active.filterLayerSettings) {
+            dup.isFilterLayer = true;
+            dup.filterLayerSettings = JSON.parse(JSON.stringify(active.filterLayerSettings));
+        }
+        if (active.gif) {
+            dup.gif = {
+                loopCount: active.gif.loopCount || 0,
+                activeFrame: active.gif.activeFrame || 0,
+                frames: (active.gif.frames || []).map(f => ({
+                    delayMs: f.delayMs,
+                    rgba: new Uint8ClampedArray(f.rgba)
+                }))
+            };
+        }
+        if (active.movie) dup.movie = JSON.parse(JSON.stringify(active.movie));
         if (active.hasMask && active.maskCanvas) {
             this.addMaskToLayer(dup);
             dup.maskCtx.drawImage(active.maskCanvas, 0, 0);
