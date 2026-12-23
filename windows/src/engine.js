@@ -55,6 +55,14 @@ function requireNodeModule(modulePath, feature) {
     return require(modulePath);
 }
 
+function cloneHistoryValue(value) {
+    if (value == null || typeof value !== 'object') return value;
+    if (typeof structuredClone === 'function') return structuredClone(value);
+    if (ArrayBuffer.isView(value)) return value.slice();
+    if (Array.isArray(value)) return value.map(cloneHistoryValue);
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cloneHistoryValue(v)]));
+}
+
 class CompositorEngine {
     constructor(canvasElement, overlayElement) {
         this.canvas = canvasElement;
@@ -2288,9 +2296,9 @@ class CompositorEngine {
 
                 return {
                     isGroup: l.isGroup, parentId: l.parentId, collapsed: l.collapsed,
-                    adjustment: structuredClone(l.adjustment), shape: structuredClone(l.shape),
-                    movie: structuredClone(l.movie), gif: structuredClone(l.gif),
-                    isFilterLayer: l.isFilterLayer, filterLayerSettings: structuredClone(l.filterLayerSettings),
+                    adjustment: cloneHistoryValue(l.adjustment), shape: cloneHistoryValue(l.shape),
+                    movie: cloneHistoryValue(l.movie), gif: cloneHistoryValue(l.gif),
+                    isFilterLayer: l.isFilterLayer, filterLayerSettings: cloneHistoryValue(l.filterLayerSettings),
                     id: l.id,
                     name: l.name,
                     visible: l.visible,
@@ -2318,7 +2326,7 @@ class CompositorEngine {
             })
         };
 
-        snapshot.guides = structuredClone(this.guides);
+        snapshot.guides = cloneHistoryValue(this.guides);
         snapshot.bytes = snapshot.layers.reduce((n, l) => n + l.width * l.height * 4 *
             (1 + Number(!!l.maskCanvas) + (l.gif?.frames?.length || 0)), 0);
         this.history.push(snapshot);
@@ -2347,7 +2355,7 @@ class CompositorEngine {
     }
 
     restoreSnapshot(snapshot) {
-        this.guides = structuredClone(snapshot.guides || this.guides);
+        this.guides = cloneHistoryValue(snapshot.guides || this.guides);
         this.activeLayerId = snapshot.activeLayerId;
         if (snapshot.width) this.width = snapshot.width;
         if (snapshot.height) this.height = snapshot.height;
@@ -2375,9 +2383,9 @@ class CompositorEngine {
 
             return {
                 ...l,
-                adjustment: structuredClone(l.adjustment), shape: structuredClone(l.shape),
-                movie: structuredClone(l.movie), gif: structuredClone(l.gif),
-                filterLayerSettings: structuredClone(l.filterLayerSettings),
+                adjustment: cloneHistoryValue(l.adjustment), shape: cloneHistoryValue(l.shape),
+                movie: cloneHistoryValue(l.movie), gif: cloneHistoryValue(l.gif),
+                filterLayerSettings: cloneHistoryValue(l.filterLayerSettings),
                 liveText: l.liveText ? JSON.parse(JSON.stringify(l.liveText)) : null,
                 shapeType: l.shapeType || null,
                 shapeCornerRadius: l.shapeCornerRadius || 0,

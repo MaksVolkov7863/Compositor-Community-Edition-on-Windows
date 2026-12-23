@@ -91,6 +91,7 @@
             engine.selectionPath = null;
             engine.guides = { horizontal: [], vertical: [] };
             setup();
+            if (filePath) tab.saved = engine.history[engine.historyIndex];
             DocumentTabs.render();
             DocumentTabs.watchActive();
             return tab.id;
@@ -111,6 +112,11 @@
         close(id = activeId) {
             const index = tabs.findIndex(t => t.id === id);
             if (index === -1) return;
+            const tab = tabs[index];
+            const state = id === activeId ? engine : tab.state;
+            if (state && state.history?.[state.historyIndex] !== tab.saved &&
+                typeof window.confirm === 'function' &&
+                !window.confirm('Close ' + tab.title + '? Unsaved changes will be lost.')) return;
             if (tabs.length === 1) {
                 // The last tab stays: it becomes a fresh blank document, as on the Mac
                 tabs[0] = { id: nextId++, title: `Untitled-${untitled++}`, filePath: null, state: null };
@@ -137,6 +143,7 @@
         setFile(filePath, title) {
             const tab = active();
             if (!tab) return;
+            tab.saved = engine.history[engine.historyIndex];
             tab.filePath = filePath;
             if (title) tab.title = title;
             DocumentTabs.render();
