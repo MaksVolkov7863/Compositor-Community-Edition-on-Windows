@@ -163,8 +163,8 @@ describe('Compositor Project (.comp) Format Specification', () => {
         }
     });
 
-    test('Rejects unsupported manifest version numbers (< 1 or > 9)', async () => {
-        for (const badVer of [0, 10, -1, 42]) {
+    test('Rejects unsupported manifest version numbers (< 1 or > 25)', async () => {
+        for (const badVer of [0, 26, -1, 42]) {
             const zip = new JSZip();
             zip.file('manifest.json', JSON.stringify({
                 format: 'com.compositor.project',
@@ -331,3 +331,15 @@ describe('Compositor Project (.comp) Format Specification', () => {
     });
 });
 
+
+test('native v25 payload keeps media pixels, movie link and editable filter', async () => {
+    const source = {width:1,height:1,layers:[{id:'a',name:'A',width:1,height:1,
+        isFilterLayer:true,filterLayerSettings:{kind:'levels'},movie:{filePath:'test.mp4'},
+        gif:{activeFrame:0,loopCount:2,frames:[{delayMs:70,rgba:Uint8ClampedArray.of(1,2,3,255)}]}}]};
+    const {manifest,assets} = ProjectStore.buildCompPayload(source);
+    assert.equal(manifest.version,25);
+    const [layer] = (await ProjectStore.reconstructFromManifest(manifest,assets)).layers;
+    assert.equal(layer.movie.filePath,'test.mp4');
+    assert.equal(layer.filterLayerSettings.kind,'levels');
+    assert.deepEqual([...layer.gif.frames[0].rgba],[1,2,3,255]);
+});

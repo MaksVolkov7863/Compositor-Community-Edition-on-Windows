@@ -43,150 +43,16 @@ class ProjectStore {
 
     /**
      * Packs the current project state into a .comp package (ZIP format)
-     * Writes Manifest version 9.
+     * Uses v9 for legacy layers and v25 for multimedia and filters.
      */
     static async serializeProject(project, JSZip) {
         const zip = new JSZip();
         const imagesFolder = zip.folder("images");
 
-        const manifest = {
-            format: "com.compositor.project",
-            version: 9,
-            colorSpace: "sRGB",
-            uuid: project.uuid || this.generateUUID(),
-            dimensions: {
-                width: project.width,
-                height: project.height
-            },
-            resolution: project.resolution || 72,
-            activeLayerUUID: project.activeLayerId,
-            layers: []
-        };
-
-        // Serialize guides (CanvasGuide array format or object)
-        if (project.guides) {
-            manifest.guides = [];
-            if (Array.isArray(project.guides)) {
-                manifest.guides = project.guides.map(g => ({
-                    id: g.id || this.generateUUID(),
-                    axis: g.axis,
-                    position: g.position
-                }));
-            } else if (typeof project.guides === 'object') {
-                if (Array.isArray(project.guides.horizontal)) {
-                    for (const pos of project.guides.horizontal) {
-                        manifest.guides.push({ id: this.generateUUID(), axis: 'horizontal', position: pos });
-                    }
-                }
-                if (Array.isArray(project.guides.vertical)) {
-                    for (const pos of project.guides.vertical) {
-                        manifest.guides.push({ id: this.generateUUID(), axis: 'vertical', position: pos });
-                    }
-                }
-            }
+        const { manifest, assets } = this.buildCompPayload(project);
+        for (const [key, data] of Object.entries(assets)) {
+            imagesFolder.file(key, data, { base64: true });
         }
-
-        for (const layer of project.layers) {
-            const layerRecord = {
-                uuid: layer.id,
-                name: layer.name,
-                visible: layer.visible !== false,
-                opacity: layer.opacity !== undefined ? layer.opacity : 1.0,
-                blendMode: layer.blendMode || "Normal",
-                transform: {
-                    x: layer.x || 0,
-                    y: layer.y || 0,
-                    width: layer.width,
-                    height: layer.height,
-                    rotation: layer.rotation || 0,
-                    flipX: !!layer.flipX,
-                    flipY: !!layer.flipY
-                }
-            };
-
-            if (layer.isGroup) {
-                layerRecord.isGroup = true;
-            }
-            if (layer.parentId) {
-                layerRecord.parentID = layer.parentId;
-            }
-            if (layer.maskSourceId) {
-                layerRecord.maskSourceID = layer.maskSourceId;
-            }
-
-            // Adjustment layers (manifest v7+)
-            if (layer.adjustment) {
-                layerRecord.adjustment = layer.adjustment;
-            }
-
-            // Editable Vector Shape metadata
-            if (layer.shape || layer.shapeType) {
-                layerRecord.shape = layer.shape || {
-                    kind: layer.shapeType || 'rectangle',
-                    cornerRadius: layer.shapeCornerRadius || 0
-                };
-            }
-
-            // Editable Text metadata
-            if (layer.liveText || layer.text) {
-                const textObj = layer.liveText || layer.text;
-                layerRecord.text = {
-                    content: textObj.content || textObj.text || 'Text',
-                    fontName: textObj.font || textObj.fontName || 'Segoe UI',
-                    fontSize: textObj.fontSize || 48,
-                    alignment: textObj.alignment || 'left',
-                    tracking: textObj.tracking || 0,
-                    leading: textObj.leading || 0,
-                    boxSize: textObj.boxSize || null
-                };
-            }
-
-            // Layer Effects (Stroke, Shadow, Outer Glow, Color Overlay, Inner Shadow)
-            if (layer.effects && Object.keys(layer.effects).length > 0) {
-                layerRecord.effects = layer.effects;
-            }
-
-            // Non-destructive Filter Layer settings (.comp v16–v25)
-            if (layer.isFilterLayer && layer.filterLayerSettings) {
-                layerRecord.filterLayerSettings = JSON.parse(JSON.stringify(layer.filterLayerSettings));
-            }
-
-            // Animated GIF metadata (.comp v17)
-            if (layer.gif) {
-                layerRecord.gif = {
-                    loopCount: layer.gif.loopCount || 0,
-                    activeFrame: layer.gif.activeFrame || 0,
-                    delaysMs: (layer.gif.frames || []).map(f => f.delayMs || 100)
-                };
-            }
-
-            // Movie layer link & Crop/Resize/Trim metadata (.comp v23)
-            if (layer.movie) {
-                layerRecord.movie = { ...layer.movie };
-            }
-
-            // Save raster image data if layer has canvas
-            if (!layer.isGroup && layer.canvas) {
-                const imageFilename = `${layer.id}.png`;
-                const dataUrl = layer.canvas.toDataURL('image/png');
-                const base64Data = dataUrl.replace(/^data:image\/png;base64,/, '');
-                imagesFolder.file(imageFilename, base64Data, { base64: true });
-                layerRecord.imageFile = imageFilename;
-            }
-
-            // Save mask image data if present
-            if (layer.maskCanvas && layer.hasMask) {
-                const maskFilename = `${layer.id}.mask.png`;
-                const maskDataUrl = layer.maskCanvas.toDataURL('image/png');
-                const maskBase64 = maskDataUrl.replace(/^data:image\/png;base64,/, '');
-                imagesFolder.file(maskFilename, maskBase64, { base64: true });
-                layerRecord.maskFile = maskFilename;
-                layerRecord.maskEnabled = layer.maskEnabled !== false;
-            }
-
-            manifest.layers.push(layerRecord);
-        }
-
         zip.file("manifest.json", JSON.stringify(manifest, null, 2));
         const content = await zip.generateAsync({ type: "base64", compression: "DEFLATE" });
         return content;
@@ -194,7 +60,7 @@ class ProjectStore {
 
     /**
      * Unpacks a .comp package and reconstructs the document and layers.
-     * Supports manifest versions 1 through 9.
+     * Supports manifest versions 1 through 25.
      */
     static async deserializeProject(base64Zip, JSZip) {
         const zip = await JSZip.loadAsync(base64Zip, { base64: true });
@@ -211,8 +77,8 @@ class ProjectStore {
         }
 
         const version = typeof manifest.version === 'number' ? manifest.version : parseInt(manifest.version, 10);
-        if (isNaN(version) || version < 1 || version > 9) {
-            throw new Error(`Unsupported project format version: ${manifest.version}. This app supports versions 1–9.`);
+        if (isNaN(version) || version < 1 || version > 25) {
+            throw new Error(`Unsupported project format version: ${manifest.version}. This app supports versions 1–25.`);
         }
 
         const width = manifest.dimensions ? manifest.dimensions.width : manifest.width;
@@ -240,6 +106,7 @@ class ProjectStore {
             }
         }
 
+        const readFrame = key => zip.file("images/" + key)?.async("base64");
         const layersList = manifest.layers || [];
         for (const record of layersList) {
             const layerTransform = record.transform || {};
@@ -271,7 +138,7 @@ class ProjectStore {
                 effects: record.effects || null,
                 isFilterLayer: !!record.filterLayerSettings,
                 filterLayerSettings: record.filterLayerSettings || null,
-                gif: record.gif || null,
+                gif: null,
                 movie: record.movie || null
             };
 
@@ -321,6 +188,7 @@ class ProjectStore {
                 }
             }
 
+            await this.restoreMedia(layer, record, readFrame);
             project.layers.push(layer);
         }
 
@@ -407,6 +275,25 @@ class ProjectStore {
                 record.maskFile = maskFilename;
                 record.maskEnabled = layer.maskEnabled !== false;
             }
+            if (layer.isFilterLayer || layer.movie || layer.gif) manifest.version = 25;
+            if (layer.isFilterLayer) record.filterLayerSettings = layer.filterLayerSettings;
+            if (layer.movie) record.movie = layer.movie;
+            if (layer.gif) {
+                const { frames, activeFrame, loopCount } = layer.gif;
+                const frameFiles = frames.map((frame, i) => {
+                    const key = layer.id + '.' + i + '.rgba';
+                    const bytes = i === activeFrame && layer.ctx
+                        ? layer.ctx.getImageData(0, 0, layer.width, layer.height).data : frame.rgba;
+                    if (bytes.length !== layer.width * layer.height * 4) throw new Error('GIF frame dimensions changed');
+                    let binary = '';
+                    for (let j = 0; j < bytes.length; j += 32768) {
+                        binary += String.fromCharCode(...bytes.subarray(j, j + 32768));
+                    }
+                    assets[key] = btoa(binary);
+                    return key;
+                });
+                record.gif = { activeFrame, loopCount, frameFiles, delaysMs: frames.map(f => f.delayMs) };
+            }
             manifest.layers.push(record);
         }
         return { manifest, assets };
@@ -434,6 +321,7 @@ class ProjectStore {
                 else if (g.axis === 'vertical') project.guides.vertical.push(g.position);
             }
         }
+        const readFrame = key => assets[key];
         for (const record of manifest.layers || []) {
             const t = record.transform || {};
             const layerWidth = t.width || project.width;
@@ -493,9 +381,33 @@ class ProjectStore {
                 layer.maskCanvas = maskCanvas;
                 layer.maskCtx = maskCtx;
             }
+            await this.restoreMedia(layer, record, readFrame);
             project.layers.push(layer);
         }
         return project;
+    }
+
+    static async restoreMedia(layer, record, readFrame) {
+        layer.isFilterLayer = !!record.filterLayerSettings;
+        layer.filterLayerSettings = record.filterLayerSettings || null;
+        layer.movie = record.movie || null;
+        if (record.gif) {
+            const gif = record.gif;
+            const frames = [];
+            for (const key of gif.frameFiles || []) {
+                const data = await readFrame(key);
+                if (!data) throw new Error('Missing GIF frame');
+                const raw = atob(data);
+                if (raw.length !== layer.width * layer.height * 4) throw new Error('Invalid GIF frame size');
+                const rgba = new Uint8ClampedArray(raw.length);
+                for (let i = 0; i < raw.length; i++) rgba[i] = raw.charCodeAt(i);
+                frames.push({ rgba, delayMs: Number(gif.delaysMs?.[frames.length]) || 100 });
+            }
+            if (!frames.length && layer.ctx) {
+                frames.push({ rgba: layer.ctx.getImageData(0, 0, layer.width, layer.height).data, delayMs: 100 });
+            }
+            if (frames.length) layer.gif = { ...gif, frames, activeFrame: Math.min(frames.length - 1, Math.max(0, gif.activeFrame | 0)) };
+        }
     }
 
     static loadImage(src) {
