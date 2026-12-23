@@ -15,13 +15,17 @@ pub struct DecodedImage {
 /// Decodes PNG, JPEG, WebP, TIFF, BMP, or PSD/PSB into RGBA8 pixels.
 pub fn decode_image_file(path: impl AsRef<Path>) -> Result<DecodedImage, FormatError> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path)?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
+    if ext == "heic" || ext == "heif" {
+        return crate::heic::decode_heic_file(path);
+    }
+
+    let bytes = std::fs::read(path)?;
     decode_image_bytes(&bytes, &ext)
 }
 

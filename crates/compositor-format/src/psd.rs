@@ -517,3 +517,255 @@ pub fn decode_psd_composite(buf: &[u8]) -> Result<PsdComposite, FormatError> {
         rgba,
     })
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedPsdLayer {
+    pub meta: PsdLayer,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedPsdDocument {
+    pub doc: PsdDocument,
+    pub layers: Vec<DecodedPsdLayer>,
+}
+
+/// Decodes a single PSD/PSB channel payload (Raw compression=0 or PackBits RLE compression=1).
+fn decode_channel_plane(
+    buf: &[u8],
+    width: usize,
+    height: usize,
+    is_psb: bool,
+) -> Result<Vec<u8>, FormatError> {
+    let plane_size = width
+        .checked_mul(height)
+        .ok_or_else(|| FormatError::Validation("PSD layer size overflow".into()))?;
+    if plane_size == 0 {
+        return Ok(Vec::new());
+    }
+    if buf.len() < 2 {
+        return Err(FormatError::InvalidFormat(
+            "Truncated PSD layer channel header".into(),
+        ));
+    }
+    let compression = read_u16_be(buf, 0)?;
+    let mut off = 2usize;
+
+    match compression {
+        0 => {
+            let end = off + plane_size;
+            let slice = buf
+                .get(off..end)
+                .ok_or_else(|| FormatError::InvalidFormat("Truncated raw layer channel".into()))?;
+            Ok(slice.to_vec())
+        }
+        1 => {
+            let count_size = if is_psb { 4 } else { 2 };
+            let mut counts = Vec::with_capacity(height);
+            for _ in 0..height {
+                let c = if is_psb {
+                    read_u32_be(buf, off)? as usize
+                } else {
+                    read_u16_be(buf, off)? as usize
+                };
+                counts.push(c);
+                off += count_size;
+            }
+            let mut plane = vec![0u8; plane_size];
+            for (row, &row_bytes) in counts.iter().enumerate() {
+                let end = off.saturating_add(row_bytes).min(buf.len());
+                let base = row * width;
+                let mut x = 0usize;
+                while off < end && x < width {
+                    let n = buf[off] as i8;
+                    off += 1;
+                    if n >= 0 {
+                        let run = (n as usize) + 1;
+                        for _ in 0..run {
+                            if off >= end || x >= width {
+                                break;
+                            }
+                            plane[base + x] = buf[off];
+                            off += 1;
+                            x += 1;
+                        }
+                    } else if n != -128 {
+                        if off >= end {
+                            break;
+                        }
+                        let val = buf[off];
+                        off += 1;
+                        let run = (1 - (n as i32)) as usize;
+                        for _ in 0..run {
+                            if x >= width {
+                                break;
+                            }
+                            plane[base + x] = val;
+                            x += 1;
+                        }
+                    }
+                }
+                off = end;
+            }
+            Ok(plane)
+        }
+        other => Err(FormatError::InvalidFormat(format!(
+            "Unsupported PSD layer channel compression: {other}"
+        ))),
+    }
+}
+
+/// Parses an 8-bit RGB/Grayscale PSD/PSB and decodes every individual layer's RGBA8 pixel buffer.
+pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> {
+    let doc = read_psd(buf)?;
+    if doc.depth != 8 {
+        return Err(FormatError::InvalidFormat(format!(
+            "Unsupported PSD bit depth: {}",
+            doc.depth
+        )));
+    }
+    if doc.color_mode != 3 && doc.color_mode != 1 {
+        return Err(FormatError::InvalidFormat(format!(
+            "Unsupported PSD color mode: {}",
+            doc.color_mode
+        )));
+    }
+
+    // Re-walk the Layer Info section to collect exact per-layer channel descriptors & pixel data offset.
+    let mut offset = 26usize;
+    let color_mode_len = read_u32_be(buf, offset)? as usize;
+    offset = offset.saturating_add(4 + color_mode_len);
+    if offset + 4 <= buf.len() {
+        let res_len = read_u32_be(buf, offset)? as usize;
+        offset = offset.saturating_add(4 + res_len).min(buf.len());
+    }
+
+    let len_size = if doc.is_psb { 8 } else { 4 };
+    if offset + len_size * 2 > buf.len() {
+        return Ok(DecodedPsdDocument {
+            doc,
+            layers: Vec::new(),
+        });
+    }
+    let section_len = if doc.is_psb {
+        read_u64_be(buf, offset)? as usize
+    } else {
+        read_u32_be(buf, offset)? as usize
+    };
+    offset += len_size;
+    let section_end = offset.saturating_add(section_len).min(buf.len());
+
+    let layer_info_len = if doc.is_psb {
+        read_u64_be(buf, offset)? as usize
+    } else {
+        read_u32_be(buf, offset)? as usize
+    };
+    offset += len_size;
+
+    if layer_info_len == 0 || offset + 2 > section_end {
+        return Ok(DecodedPsdDocument {
+            doc,
+            layers: Vec::new(),
+        });
+    }
+
+    let layer_count = read_i16_be(buf, offset)?.unsigned_abs() as usize;
+    offset += 2;
+
+    let mut layer_channels: Vec<Vec<(i16, usize)>> = Vec::with_capacity(layer_count);
+    for _ in 0..layer_count {
+        if offset + 34 > section_end {
+            break;
+        }
+        let num_channels = read_u16_be(buf, offset + 16)? as usize;
+        offset += 18;
+        let mut chans = Vec::with_capacity(num_channels);
+        for _ in 0..num_channels {
+            if offset + 2 + len_size > section_end {
+                break;
+            }
+            let chan_id = read_i16_be(buf, offset)?;
+            let chan_len = if doc.is_psb {
+                read_u64_be(buf, offset + 2)? as usize
+            } else {
+                read_u32_be(buf, offset + 2)? as usize
+            };
+            chans.push((chan_id, chan_len));
+            offset += 2 + len_size;
+        }
+        layer_channels.push(chans);
+        // Skip blend mode (12 bytes) + extra data
+        offset = offset.saturating_add(12).min(section_end);
+        if offset + 4 <= section_end {
+            let extra_len = read_u32_be(buf, offset)? as usize;
+            offset = offset.saturating_add(4 + extra_len).min(section_end);
+        }
+    }
+
+    let mut decoded_layers = Vec::with_capacity(doc.layers.len());
+    let is_gray = doc.color_mode == 1;
+
+    for (meta, chans) in doc.layers.iter().zip(layer_channels.iter()) {
+        let lw = meta.bounds.width as usize;
+        let lh = meta.bounds.height as usize;
+        let plane_size = lw * lh;
+        let mut r_plane: Option<Vec<u8>> = None;
+        let mut g_plane: Option<Vec<u8>> = None;
+        let mut b_plane: Option<Vec<u8>> = None;
+        let mut a_plane: Option<Vec<u8>> = None;
+
+        for &(chan_id, chan_len) in chans {
+            let end = offset.saturating_add(chan_len).min(section_end);
+            let slice = &buf[offset..end];
+            offset = end;
+
+            if plane_size == 0 {
+                continue;
+            }
+            if matches!(chan_id, -1..=2) {
+                if let Ok(plane) = decode_channel_plane(slice, lw, lh, doc.is_psb) {
+                    match chan_id {
+                        -1 => a_plane = Some(plane),
+                        0 => r_plane = Some(plane),
+                        1 => g_plane = Some(plane),
+                        2 => b_plane = Some(plane),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let mut rgba = vec![0u8; plane_size * 4];
+        if plane_size > 0 {
+            for i in 0..plane_size {
+                let j = i * 4;
+                let r = r_plane.as_ref().map_or(0, |p| p[i]);
+                let g = if is_gray {
+                    r
+                } else {
+                    g_plane.as_ref().map_or(0, |p| p[i])
+                };
+                let b = if is_gray {
+                    r
+                } else {
+                    b_plane.as_ref().map_or(0, |p| p[i])
+                };
+                let a = a_plane.as_ref().map_or(255, |p| p[i]);
+                rgba[j] = r;
+                rgba[j + 1] = g;
+                rgba[j + 2] = b;
+                rgba[j + 3] = a;
+            }
+        }
+
+        decoded_layers.push(DecodedPsdLayer {
+            meta: meta.clone(),
+            rgba,
+        });
+    }
+
+    Ok(DecodedPsdDocument {
+        doc,
+        layers: decoded_layers,
+    })
+}

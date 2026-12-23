@@ -29,7 +29,7 @@ pub use selection::{
 };
 pub use tile::{Tile, TileCoord, TileMap, TILE_BYTES, TILE_SIZE};
 pub use tools::{
-    apply_blur_brush, apply_content_aware_fill, apply_spot_healing, blend_with_selection_mask,
-    calculate_trim_rect, magic_wand_select, resize_rgba_bilinear,
+    apply_blur_brush, apply_clone_stamp, apply_content_aware_fill, apply_spot_healing,
+    blend_with_selection_mask, calculate_trim_rect, magic_wand_select, resize_rgba_bilinear,
 };
 pub use warp::{DistortWarp, Homography};

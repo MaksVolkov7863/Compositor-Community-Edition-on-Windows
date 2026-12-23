@@ -112,6 +112,34 @@
         saveComp: (filePath, manifest, assets) => invoke('comp_save', { filePath, manifest, assets }),
         inspectPsd: (filePath) => invoke('psd_inspect', { filePath }),
 
+        decodePsdLayers: async (filePath) => {
+            const res = await invoke('psd_decode_layers', { filePath });
+            if (res && res.success && Array.isArray(res.layers)) {
+                for (const l of res.layers) {
+                    if (typeof l.rgbaBase64 === 'string') {
+                        l.rgba = base64ToUint8(l.rgbaBase64);
+                    }
+                }
+            }
+            return res;
+        },
+
+        applyCloneStamp: async (rgba, width, height, srcX, srcY, dstX, dstY, radius, hardness = 0.5, opacity = 1.0) => {
+            const buf = await invoke('rust_apply_clone_stamp', {
+                rgbaBase64: uint8ToBase64(rgba),
+                width,
+                height,
+                srcX,
+                srcY,
+                dstX,
+                dstY,
+                radius,
+                hardness,
+                opacity
+            });
+            return new Uint8ClampedArray(buf);
+        },
+
         applyGaussianBlur: (rgba, width, height, radius, preserveTransparency = true, mask = null) =>
             invokeRawFilter(rgba, { op: 'gaussian_blur', width, height, radius, preserveTransparency }, mask),
 

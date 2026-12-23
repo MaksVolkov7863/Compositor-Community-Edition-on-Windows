@@ -156,3 +156,75 @@ fn test_tiff_roundtrip_and_psd_raw_composite() {
     let comp = decode_psd_composite(&psd).expect("decode psd composite");
     assert_eq!(comp.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255]);
 }
+
+#[test]
+fn test_psd_per_layer_decoding() {
+    use compositor_format::decode_psd_layers;
+
+    // Build a valid 2x1 8-bit RGB PSD with 1 RGBA layer ("Hero")
+    let mut layer_record = Vec::new();
+    layer_record.extend_from_slice(&0i32.to_be_bytes()); // top = 0
+    layer_record.extend_from_slice(&0i32.to_be_bytes()); // left = 0
+    layer_record.extend_from_slice(&1i32.to_be_bytes()); // bottom = 1
+    layer_record.extend_from_slice(&2i32.to_be_bytes()); // right = 2
+    layer_record.extend_from_slice(&4u16.to_be_bytes()); // 4 channels: R, G, B, A
+    for chan_id in [0i16, 1, 2, -1] {
+        layer_record.extend_from_slice(&chan_id.to_be_bytes());
+        layer_record.extend_from_slice(&4u32.to_be_bytes()); // 2-byte comp + 2 bytes data
+    }
+    layer_record.extend_from_slice(b"8BIM");
+    layer_record.extend_from_slice(b"mul "); // Multiply
+    layer_record.push(255); // opacity
+    layer_record.push(0); // clipping
+    layer_record.push(0); // flags (visible)
+    layer_record.push(0); // filler
+
+    // Extra data: mask len (0), blend range len (0), Pascal name "Hero" (len 4 + 4 bytes + 3 pad = 8? 1+4=5 -> pad 3 to 8)
+    let mut extra = Vec::new();
+    extra.extend_from_slice(&0u32.to_be_bytes()); // mask len
+    extra.extend_from_slice(&0u32.to_be_bytes()); // blend range len
+    extra.push(4);
+    extra.extend_from_slice(b"Hero");
+    extra.extend_from_slice(&[0u8; 3]); // pad to multiple of 4
+    layer_record.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+    layer_record.extend_from_slice(&extra);
+
+    // Channel pixel data (raw compression = 0): pixels (200,100,50,255) and (10,20,30,128)
+    let mut chan_data = Vec::new();
+    for plane in [[200u8, 10], [100, 20], [50, 30], [255, 128]] {
+        chan_data.extend_from_slice(&0u16.to_be_bytes());
+        chan_data.extend_from_slice(&plane);
+    }
+
+    let mut layer_info = Vec::new();
+    layer_info.extend_from_slice(&1i16.to_be_bytes()); // 1 layer
+    layer_info.extend_from_slice(&layer_record);
+    layer_info.extend_from_slice(&chan_data);
+
+    let mut layer_section = Vec::new();
+    layer_section.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
+    layer_section.extend_from_slice(&layer_info);
+
+    let mut psd = Vec::new();
+    psd.extend_from_slice(b"8BPS");
+    psd.extend_from_slice(&1u16.to_be_bytes());
+    psd.extend_from_slice(&[0u8; 6]);
+    psd.extend_from_slice(&3u16.to_be_bytes());
+    psd.extend_from_slice(&1u32.to_be_bytes()); // height
+    psd.extend_from_slice(&2u32.to_be_bytes()); // width
+    psd.extend_from_slice(&8u16.to_be_bytes());
+    psd.extend_from_slice(&3u16.to_be_bytes());
+    psd.extend_from_slice(&0u32.to_be_bytes()); // color mode
+    psd.extend_from_slice(&0u32.to_be_bytes()); // resources
+    psd.extend_from_slice(&(layer_section.len() as u32).to_be_bytes());
+    psd.extend_from_slice(&layer_section);
+
+    let decoded = decode_psd_layers(&psd).expect("decode psd layers");
+    assert_eq!(decoded.layers.len(), 1);
+    assert_eq!(decoded.layers[0].meta.name, "Hero");
+    assert_eq!(decoded.layers[0].meta.blend_mode, "Multiply");
+    assert_eq!(
+        decoded.layers[0].rgba,
+        vec![200, 100, 50, 255, 10, 20, 30, 128]
+    );
+}

@@ -1653,6 +1653,42 @@
                         project = await ProjectStore.deserializeProject(readRes.data, window.JSZip);
                     }
                     DocumentTabs.open(baseName(filePath), filePath, () => loadProjectIntoEngine(project));
+                } else if ((extensionOf(filePath) === 'psd' || extensionOf(filePath) === 'psb') &&
+                           window.compositorRust && window.compositorRust.decodePsdLayers) {
+                    const psd = await window.compositorRust.decodePsdLayers(filePath);
+                    if (psd && psd.success && psd.layers && psd.layers.length > 0) {
+                        DocumentTabs.open(baseName(filePath), null, () => {
+                            engine.newCanvas(psd.width, psd.height, 'transparent');
+                            engine.resolution = psd.resolution || 72;
+                            engine.layers = [];
+                            for (const l of psd.layers) {
+                                const w = Math.max(1, l.width || psd.width);
+                                const h = Math.max(1, l.height || psd.height);
+                                const layer = engine.createLayer(l.name || 'Layer', w, h);
+                                layer.x = l.x || 0;
+                                layer.y = l.y || 0;
+                                layer.opacity = l.opacity !== undefined ? l.opacity : 1.0;
+                                layer.visible = l.visible !== false;
+                                layer.blendMode = l.blendMode || 'Normal';
+                                if (l.rgba && l.rgba.length === w * h * 4) {
+                                    const imgData = layer.ctx.createImageData(w, h);
+                                    imgData.data.set(l.rgba);
+                                    layer.ctx.putImageData(imgData, 0, 0);
+                                }
+                                engine.layers.push(layer);
+                            }
+                            if (engine.layers.length > 0) engine.activeLayerId = engine.layers[engine.layers.length - 1].id;
+                            engine.history = [];
+                            engine.historyIndex = -1;
+                            engine.recordHistory('Open PSD');
+                            engine.fitToScreen();
+                            engine.render();
+                            engine.notifyUI();
+                        });
+                    } else {
+                        const image = await decodeImageFile(filePath);
+                        DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));
+                    }
                 } else {
                     const image = await decodeImageFile(filePath);
                     DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));

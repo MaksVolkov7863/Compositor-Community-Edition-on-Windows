@@ -2,14 +2,15 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
-    decode_image_file, encode_tiff, read_psd, CompDocument, CompManifest, CompPackage,
+    decode_image_file, decode_psd_layers, encode_tiff, read_psd, CompDocument, CompManifest,
+    CompPackage,
 };
 use compositor_render::{
-    apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_color_overlay,
-    apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure, apply_film_grain,
-    apply_gaussian_blur, apply_gradient_map, apply_hue_saturation, apply_inner_glow,
-    apply_inner_shadow, apply_levels, apply_motion_blur, apply_outer_glow, apply_scanlines,
-    apply_sharpen, apply_spot_healing, apply_stroke, apply_vignette, blend_pixels,
+    apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
+    apply_color_overlay, apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure,
+    apply_film_grain, apply_gaussian_blur, apply_gradient_map, apply_hue_saturation,
+    apply_inner_glow, apply_inner_shadow, apply_levels, apply_motion_blur, apply_outer_glow,
+    apply_scanlines, apply_sharpen, apply_spot_healing, apply_stroke, apply_vignette, blend_pixels,
     blend_with_selection_mask, calculate_trim_rect, invert, magic_wand_select,
     resize_rgba_bilinear, CameraRawSettings, ColorOverlayEffect, CurvesSettings, DistortWarp,
     DitherMethod, DitherPalette, GlowEffect, MaskBounds, ShadowEffect, StrokeEffect,
@@ -1096,6 +1097,119 @@ fn psd_inspect(file_path: String) -> Result<serde_json::Value, String> {
     serde_json::to_value(&doc).map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Serialize)]
+pub struct PsdDecodedLayerPayload {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub opacity: f64,
+    #[serde(rename = "blendMode")]
+    pub blend_mode: String,
+    pub visible: bool,
+    pub clipping: bool,
+    #[serde(rename = "rgbaBase64")]
+    pub rgba_base64: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PsdDecodedResult {
+    pub success: bool,
+    pub width: u32,
+    pub height: u32,
+    pub resolution: u16,
+    pub layers: Vec<PsdDecodedLayerPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Decodes a PSD/PSB file into editable individual RGBA8 layers natively in Rust.
+#[tauri::command]
+fn psd_decode_layers(file_path: String) -> PsdDecodedResult {
+    let bytes = match std::fs::read(&file_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return PsdDecodedResult {
+                success: false,
+                width: 0,
+                height: 0,
+                resolution: 72,
+                layers: Vec::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+    match decode_psd_layers(&bytes) {
+        Ok(decoded) => {
+            let layers = decoded
+                .layers
+                .into_iter()
+                .map(|l| PsdDecodedLayerPayload {
+                    name: l.meta.name,
+                    x: l.meta.bounds.x,
+                    y: l.meta.bounds.y,
+                    width: l.meta.bounds.width,
+                    height: l.meta.bounds.height,
+                    opacity: l.meta.opacity,
+                    blend_mode: l.meta.blend_mode,
+                    visible: l.meta.is_visible,
+                    clipping: l.meta.clipping,
+                    rgba_base64: BASE64.encode(&l.rgba),
+                })
+                .collect();
+            PsdDecodedResult {
+                success: true,
+                width: decoded.doc.width,
+                height: decoded.doc.height,
+                resolution: decoded.doc.resolution,
+                layers,
+                error: None,
+            }
+        }
+        Err(e) => PsdDecodedResult {
+            success: false,
+            width: 0,
+            height: 0,
+            resolution: 72,
+            layers: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+fn rust_apply_clone_stamp(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    src_x: f32,
+    src_y: f32,
+    dst_x: f32,
+    dst_y: f32,
+    radius: f32,
+    hardness: f32,
+    opacity: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_clone_stamp(
+        &mut pixels,
+        width,
+        height,
+        src_x,
+        src_y,
+        dst_x,
+        dst_y,
+        radius,
+        hardness,
+        opacity,
+    );
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
 /// Zero-base64 binary IPC command: accepts raw RGBA8 bytes in `RequestBody::Raw`
 /// (with optional trailing selection mask when `mask_len > 0`) and filter params in
 /// the `x-compositor-op` JSON header, returning raw RGBA8 bytes in `tauri::ipc::Response`.
@@ -1558,6 +1672,8 @@ pub fn run() {
             rust_select_subject,
             rust_remove_background,
             psd_inspect,
+            psd_decode_layers,
+            rust_apply_clone_stamp,
             rust_apply_filter_raw,
         ])
         .run(tauri::generate_context!())

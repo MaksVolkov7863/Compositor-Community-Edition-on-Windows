@@ -412,3 +412,75 @@ pub fn resize_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_
 
     out
 }
+
+/// Clone Stamp dab: copies a soft circular patch from `(src_x, src_y)` to `(dst_x, dst_y)`.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_clone_stamp(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    src_x: f32,
+    src_y: f32,
+    dst_x: f32,
+    dst_y: f32,
+    radius: f32,
+    hardness: f32,
+    opacity: f32,
+) {
+    let w = width as isize;
+    let h = height as isize;
+    if w <= 0 || h <= 0 || radius <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+
+    let r = radius.ceil() as isize;
+    let r_f = radius.max(1.0);
+    let hard = hardness.clamp(0.0, 1.0);
+    let op = opacity.clamp(0.0, 1.0);
+    let dx_off = (src_x - dst_x).round() as isize;
+    let dy_off = (src_y - dst_y).round() as isize;
+    let cx = dst_x.round() as isize;
+    let cy = dst_y.round() as isize;
+
+    let copy = pixels.to_vec();
+    let y0 = (cy - r).max(0);
+    let y1 = (cy + r).min(h - 1);
+    let x0 = (cx - r).max(0);
+    let x1 = (cx + r).min(w - 1);
+
+    for y in y0..=y1 {
+        let sy = y + dy_off;
+        if sy < 0 || sy >= h {
+            continue;
+        }
+        for x in x0..=x1 {
+            let sx = x + dx_off;
+            if sx < 0 || sx >= w {
+                continue;
+            }
+            let d = (((x - cx) * (x - cx) + (y - cy) * (y - cy)) as f32).sqrt();
+            if d > r_f {
+                continue;
+            }
+            let norm = d / r_f;
+            let falloff = if norm <= hard {
+                1.0
+            } else {
+                let t = (norm - hard) / (1.0 - hard).max(1e-4);
+                (1.0 - t).clamp(0.0, 1.0)
+            };
+            let alpha = falloff * op;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let s_idx = (sy as usize * w as usize + sx as usize) * 4;
+            let d_idx = (y as usize * w as usize + x as usize) * 4;
+            let inv = 1.0 - alpha;
+            for c in 0..4 {
+                pixels[d_idx + c] = (copy[d_idx + c] as f32 * inv + copy[s_idx + c] as f32 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}

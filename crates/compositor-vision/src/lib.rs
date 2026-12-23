@@ -190,3 +190,105 @@ pub fn remove_background(
         });
     Ok(matte)
 }
+
+/// Neural ONNX Runtime / DirectML segmentation backend (enabled with `--features onnx`).
+/// Accepts standard RGB NCHW `[1, 3, size, size]` matting models (e.g. MODNet / BiRefNet).
+#[cfg(feature = "onnx")]
+pub struct OnnxBackend {
+    model_path: std::path::PathBuf,
+    input_size: u32,
+}
+
+#[cfg(feature = "onnx")]
+impl OnnxBackend {
+    pub fn new(model_path: impl Into<std::path::PathBuf>, input_size: u32) -> Self {
+        Self {
+            model_path: model_path.into(),
+            input_size: input_size.max(64),
+        }
+    }
+}
+
+#[cfg(feature = "onnx")]
+impl SegmentationBackend for OnnxBackend {
+    fn detect_raw_mask(
+        &self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        _settings: &VisionSettings,
+    ) -> Result<Vec<u8>, VisionError> {
+        use compositor_render::resize_rgba_bilinear;
+
+        let s = self.input_size as usize;
+        let resized = resize_rgba_bilinear(rgba, width, height, self.input_size, self.input_size);
+
+        // Build NCHW float32 tensor normalized with ImageNet mean/std
+        const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+        const STD: [f32; 3] = [0.229, 0.224, 0.225];
+        let plane = s * s;
+        let mut tensor = vec![0.0f32; 3 * plane];
+        for i in 0..plane {
+            let p = i * 4;
+            tensor[i] = (resized[p] as f32 / 255.0 - MEAN[0]) / STD[0];
+            tensor[plane + i] = (resized[p + 1] as f32 / 255.0 - MEAN[1]) / STD[1];
+            tensor[2 * plane + i] = (resized[p + 2] as f32 / 255.0 - MEAN[2]) / STD[2];
+        }
+
+        let session = ort::session::Session::builder()
+            .and_then(|b| b.commit_from_file(&self.model_path))
+            .map_err(|_| VisionError::InvalidInput)?;
+
+        let input_val = ort::value::Value::from_array(([1usize, 3, s, s], tensor))
+            .map_err(|_| VisionError::InvalidInput)?;
+        let outputs = session
+            .run(ort::inputs![input_val])
+            .map_err(|_| VisionError::NoSubject)?;
+
+        let (_, raw_out) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|_| VisionError::NoSubject)?;
+
+        // Convert predicted matte to RGBA scratch buffer and resize back to (width, height)
+        let mut matte_rgba = vec![0u8; plane * 4];
+        for i in 0..plane.min(raw_out.len()) {
+            let v = (raw_out[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let j = i * 4;
+            matte_rgba[j] = v;
+            matte_rgba[j + 1] = v;
+            matte_rgba[j + 2] = v;
+            matte_rgba[j + 3] = 255;
+        }
+        let full_rgba =
+            resize_rgba_bilinear(&matte_rgba, self.input_size, self.input_size, width, height);
+        Ok(full_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| px[0])
+            .collect())
+    }
+}
+
+/// Auto-dispatches to ONNX Runtime when compiled with `--features onnx` and `model_path` exists,
+/// falling back seamlessly to `SaliencyBackend` otherwise.
+pub fn select_subject_with_model(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    settings: &VisionSettings,
+    model_path: Option<&std::path::Path>,
+) -> Result<Vec<u8>, VisionError> {
+    #[cfg(feature = "onnx")]
+    if let Some(path) = model_path {
+        if path.exists() {
+            if let Ok(raw) =
+                OnnxBackend::new(path, 512).detect_raw_mask(rgba, width, height, settings)
+            {
+                return Ok(refine_matte(&raw, width, height, settings));
+            }
+        }
+    }
+    let _ = model_path;
+    select_subject(rgba, width, height, settings)
+}

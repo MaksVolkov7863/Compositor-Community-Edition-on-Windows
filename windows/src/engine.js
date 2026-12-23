@@ -1243,6 +1243,20 @@ class CompositorEngine {
         const sx = Math.floor(x), sy = Math.floor(y);
         if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
 
+        const rust = this._rustBackend();
+        if (rust && rust.magicWand) {
+            rust.magicWand(data, w, h, sx, sy, tolerance, contiguous)
+                .then((mask) => {
+                    if (mask && mask.length === w * h) {
+                        this.setMaskSelection(mask, 'wand');
+                        this.renderOverlay();
+                        this.notifyUI();
+                    }
+                })
+                .catch((err) => console.error('Rust Magic Wand failed:', err));
+            return;
+        }
+
         const targetIdx = (sy * w + sx) * 4;
         const tr = data[targetIdx], tg = data[targetIdx + 1], tb = data[targetIdx + 2], ta = data[targetIdx + 3];
 
@@ -1981,6 +1995,12 @@ class CompositorEngine {
     applyContentAwareFill() {
         const layer = this.getActiveLayer();
         if (!layer || !this.selection) return;
+
+        const mask = this.selection.mask || this.selectionMask();
+        if (mask && mask.length === layer.width * layer.height &&
+            this._applyRustPixelOp(layer, 'Content-Aware Fill', (rust, px) =>
+                rust.applyContentAwareFill(px, mask, layer.width, layer.height, 24)
+            )) return;
 
         // Matching ContentFill.c patch synthesis
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -2732,6 +2752,10 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return false;
 
+        if (this._applyRustPixelOp(layer, 'Spot Healing', (rust, px) =>
+            rust.applySpotHealing(px, layer.width, layer.height, targetX, targetY, radius)
+        )) return true;
+
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
         const w = layer.width, h = layer.height;
@@ -3106,6 +3130,22 @@ class CompositorEngine {
 
         const targetCanvas = isMask ? layer.maskCanvas : layer.canvas;
         if (!targetCanvas) return false;
+
+        const rust = this._rustBackend();
+        if (rust && rust.applyBlurBrush) {
+            const targetCtx = targetCanvas.getContext('2d');
+            const imgData = targetCtx.getImageData(0, 0, layer.width, layer.height);
+            rust.applyBlurBrush(imgData.data, layer.width, layer.height, x - layer.x, y - layer.y, radius, strength)
+                .then((outPixels) => {
+                    if (outPixels && outPixels.length === imgData.data.length) {
+                        imgData.data.set(outPixels);
+                        targetCtx.putImageData(imgData, 0, 0);
+                        this.render();
+                    }
+                })
+                .catch((err) => console.error('Rust Blur Brush failed:', err));
+            return true;
+        }
 
         const ok = moduleApplyBlurBrush(targetCanvas, layer.x, layer.y, layer.width, layer.height, x, y, radius, strength);
         if (ok) {
