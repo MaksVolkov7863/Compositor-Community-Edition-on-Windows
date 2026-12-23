@@ -61,7 +61,7 @@ fn blend_channel(base: f32, blend: f32, mode: BlendMode) -> f32 {
 }
 
 #[inline(always)]
-fn blend_pixel(dst: &mut [u8], src: &[u8], opacity: f32, mode: BlendMode) {
+pub(crate) fn blend_pixel(dst: &mut [u8], src: &[u8], opacity: f32, mode: BlendMode) {
     let sa = (src[3] as f32 / 255.0) * opacity;
     if sa <= 0.0 {
         return;

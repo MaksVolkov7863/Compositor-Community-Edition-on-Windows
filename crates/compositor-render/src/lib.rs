@@ -8,7 +8,10 @@ pub mod curves;
 pub mod effects;
 pub mod filters;
 pub mod filters_v2;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod lens;
+pub mod raster;
 pub mod selection;
 pub mod tile;
 pub mod tools;
