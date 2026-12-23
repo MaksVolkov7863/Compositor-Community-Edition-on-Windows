@@ -1,3 +1,4 @@
+mod raster_ipc;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
@@ -2252,6 +2253,7 @@ pub fn run() {
         .manage(ProjectWatcherState::default())
         .manage(MenuCheckItems::default())
         .manage(VisionModelState::default())
+        .manage(raster_ipc::Documents::default())
         .setup(|app| {
             let check_registry = app.state::<MenuCheckItems>();
             let menu = build_app_menu(app.handle(), &check_registry)?;
@@ -2333,6 +2335,9 @@ pub fn run() {
             rust_apply_content_aware_fill,
             rust_calculate_trim_rect,
             rust_resize_bilinear,
+            raster_ipc::raster_commit,
+            raster_ipc::raster_read,
+            raster_ipc::raster_close,
             rust_subject_raw,
             rust_select_subject,
             rust_remove_background,

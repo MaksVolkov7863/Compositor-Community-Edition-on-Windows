@@ -6,7 +6,7 @@
  * came from, so Save writes back there and the file is watched for outside changes.
  */
 (function () {
-    const STATE_KEYS = ['width', 'height', 'resolution', 'layers', 'activeLayerId', 'history', 'historyIndex',
+    const STATE_KEYS = ['nativeRaster', 'width', 'height', 'resolution', 'layers', 'activeLayerId', 'history', 'historyIndex',
         'guides', 'selection', 'selectionPath', 'transformBox', 'cropBox'];
     let tabs = [];
     let activeId = null;
@@ -24,6 +24,7 @@
     }
 
     function restore(state) {
+        engine.pendingSeek = null;
         for (const key of STATE_KEYS) engine[key] = state[key];
         engine.viewport = { ...state.viewport };
         engine.canvas.width = engine.width;
@@ -85,6 +86,7 @@
             const tab = { id: nextId++, title: title || `Untitled-${untitled++}`, filePath: filePath || null, state: null };
             tabs.push(tab);
             activeId = tab.id;
+            engine.nativeRaster = null;
             engine.history = [];
             engine.historyIndex = -1;
             engine.selection = null;
@@ -117,7 +119,9 @@
             if (state && state.history?.[state.historyIndex] !== tab.saved &&
                 typeof window.confirm === 'function' &&
                 !window.confirm('Close ' + tab.title + '? Unsaved changes will be lost.')) return;
+            state?.nativeRaster?.close();
             if (tabs.length === 1) {
+                engine.nativeRaster = null;
                 // The last tab stays: it becomes a fresh blank document, as on the Mac
                 tabs[0] = { id: nextId++, title: `Untitled-${untitled++}`, filePath: null, state: null };
                 activeId = tabs[0].id;

@@ -1414,6 +1414,7 @@
     <script src="engine/selection-mask.js"></script>
     <script src="layout-grid.js"></script>
     <script src="curves.js"></script>
+    <script src="native-raster.js"></script>
     <script src="engine.js"></script>
     <script src="project-store.js"></script>
     <script src="vision-segmentation.js"></script>
@@ -1843,8 +1844,7 @@
                 item.className = 'history-item' + (i === activeIndex ? ' active' : '') + (i > activeIndex ? ' undone' : '');
                 item.textContent = history[i].name;
                 item.onclick = () => {
-                    engine.historyIndex = i;
-                    engine.restoreSnapshot(history[i]);
+                    engine.seekHistory(i);
                 };
                 list.appendChild(item);
             }

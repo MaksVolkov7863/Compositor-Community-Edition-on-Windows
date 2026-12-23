@@ -73,7 +73,7 @@ function snapshotTiles(canvas, previous) {
         for (let x = 0; x < canvas.width; x += 256) {
             const image = ctx.getImageData(x, y, Math.min(256, canvas.width - x), Math.min(256, canvas.height - y));
             const old = previous?.[tiles.length];
-            if (old && old.x === x && old.y === y &&
+            if (old?.image && old.x === x && old.y === y &&
                 old.image.width === image.width && old.image.height === image.height) {
                 const a = new Uint32Array(image.data.buffer, image.data.byteOffset, image.data.length / 4);
                 const b = new Uint32Array(old.image.data.buffer, old.image.data.byteOffset, a.length);
@@ -84,7 +84,7 @@ function snapshotTiles(canvas, previous) {
                     continue;
                 }
             }
-            tiles.push({ x, y, image });
+            tiles.push({ x, y, image, bytes: image.data.byteLength });
         }
     }
     return tiles;
@@ -603,6 +603,8 @@ class CompositorEngine {
     }
 
     render() {
+        this.paintSerial = (this.paintSerial || 0) + 1;
+        this.renderBackend = 'Canvas preview';
         this.ctx.clearRect(0, 0, this.width, this.height);
 
         // Mask Alone View (Mac MaskAlone parity)
@@ -2370,6 +2372,11 @@ class CompositorEngine {
     // --- History / Undo ---
 
     recordHistory(name = 'Action') {
+        this.pendingSeek = null;
+        if (!this.history.length && !this.isHeadless && globalThis.__TAURI__?.core && globalThis.NativeRaster) {
+            this.nativeRaster?.close();
+            this.nativeRaster = new globalThis.NativeRaster(globalThis.__TAURI__.core.invoke);
+        }
         // Discard future redos
         this.history = this.history.slice(0, this.historyIndex + 1);
 
@@ -2426,7 +2433,7 @@ class CompositorEngine {
                     for (const tile of tiles) {
                         if (seen.has(tile)) continue;
                         seen.add(tile);
-                        item.bytes += tile.image.data.byteLength;
+                        item.bytes += tile.bytes;
                     }
                 }
                 for (const frame of layer.gif?.frames || []) item.bytes += frame.rgba?.byteLength || 0;
@@ -2440,21 +2447,34 @@ class CompositorEngine {
         }
         this.historyIndex = this.history.length - 1;
 
+        this.nativeRaster?.commit(this, snapshot);
         if (this.onHistoryChange) this.onHistoryChange(this.history, this.historyIndex);
     }
 
-    undo() {
-        if (this.historyIndex > 0) {
-            this.historyIndex--;
-            this.restoreSnapshot(this.history[this.historyIndex]);
-        }
-    }
+    undo() { return this.seekHistory((this.pendingSeek?.index ?? this.historyIndex) - 1); }
+    redo() { return this.seekHistory((this.pendingSeek?.index ?? this.historyIndex) + 1); }
 
-    redo() {
-        if (this.historyIndex < this.history.length - 1) {
-            this.historyIndex++;
-            this.restoreSnapshot(this.history[this.historyIndex]);
-        }
+    seekHistory(index) {
+        const snapshot = this.history[index];
+        if (!snapshot) return;
+        const native = this.nativeRaster;
+        const request = this.pendingSeek = { index };
+        const apply = () => {
+            if (this.pendingSeek !== request || this.history[index] !== snapshot ||
+                native !== this.nativeRaster || this.isInteracting) return;
+            this.pendingSeek = null;
+            this.historyIndex = index;
+            this.restoreSnapshot(snapshot);
+            native?.evict(this, snapshot);
+        };
+        if (!native || !snapshot.stored || snapshot.layers.every(l =>
+            l.tiles.every(t => t.image) && l.maskTiles.every(t => t.image))) return apply();
+        return native.load(this, snapshot).then(apply).catch(error => {
+            if (this.pendingSeek === request) {
+                this.pendingSeek = null;
+                this.notifyStatus('Unable to restore history. ' + error);
+            }
+        });
     }
 
     restoreSnapshot(snapshot) {
