@@ -2,20 +2,22 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
-    decode_image_file, decode_psd_layers, encode_tiff, encode_webp, read_psd, CompDocument,
-    CompManifest, CompPackage,
+    decode_gif_frames, decode_image_file, decode_psd_layers, encode_gif_frames, encode_tiff,
+    encode_webp, read_psd, CompDocument, CompManifest, CompPackage, GifFrame,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
     apply_color_overlay, apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure,
     apply_fill_opacity, apply_film_grain, apply_gaussian_blur, apply_gradient_map,
-    apply_hue_saturation, apply_inner_glow, apply_inner_shadow, apply_levels, apply_motion_blur,
-    apply_outer_glow, apply_pixelate, apply_progressive_blur, apply_reduce_noise,
-    apply_retro_print, apply_rgb_split, apply_scanlines, apply_sharpen, apply_spot_healing,
-    apply_stroke, apply_tonal_contrast, apply_vignette, blend_pixels, blend_with_selection_mask,
-    calculate_trim_rect, invert, magic_wand_select, resize_rgba_bilinear, CameraRawSettings,
-    ColorOverlayEffect, CurvesSettings, DistortWarp, DitherMethod, DitherPalette, GlowEffect,
-    MaskBounds, ShadowEffect, StrokeEffect,
+    apply_hue_saturation, apply_inner_glow, apply_inner_shadow, apply_lens_effects, apply_levels,
+    apply_liquify_dab, apply_mesh_warp, apply_motion_blur, apply_outer_glow, apply_pen_stroke,
+    apply_pencil_stroke, apply_pixelate, apply_progressive_blur, apply_reduce_noise,
+    apply_retro_print, apply_rgb_split, apply_scanlines, apply_sharpen, apply_smudge_stroke,
+    apply_spot_healing, apply_stroke, apply_tonal_contrast, apply_vignette, apply_volumetric_light,
+    blend_pixels, blend_with_selection_mask, calculate_trim_rect, invert, magic_wand_select,
+    resize_rgba_bilinear, CameraRawSettings, ColorOverlayEffect, CurvesSettings, DistortWarp,
+    DitherMethod, DitherPalette, GlowEffect, LensEffectsSettings, LiquifyMode, MaskBounds,
+    MeshWarpGrid, ShadowEffect, StrokeEffect, StrokePoint, VolumetricLightSettings,
 };
 use compositor_vision::{remove_background, select_subject, VisionSettings};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -439,6 +441,160 @@ fn image_export_webp(options: ExportTiffOptions) -> ExportTiffResult {
 
     match encode_webp(&rgba, options.width, options.height) {
         Ok(webp_bytes) => match std::fs::write(&target_path, webp_bytes) {
+            Ok(()) => ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            },
+            Err(e) => ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            },
+        },
+        Err(e) => ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GifFramePayload {
+    pub width: u32,
+    pub height: u32,
+    pub delay_ms: u32,
+    pub rgba_base64: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GifDecodeResult {
+    pub success: bool,
+    pub width: u32,
+    pub height: u32,
+    pub loop_count: u16,
+    pub frames: Vec<GifFramePayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Decodes an animated GIF file into RGBA8 frames with per-frame delays.
+#[tauri::command]
+fn gif_decode_frames(file_path: String) -> GifDecodeResult {
+    let bytes = match std::fs::read(&file_path) {
+        Ok(b) => b,
+        Err(e) => {
+            return GifDecodeResult {
+                success: false,
+                width: 0,
+                height: 0,
+                loop_count: 0,
+                frames: Vec::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+    match decode_gif_frames(&bytes) {
+        Ok(decoded) => GifDecodeResult {
+            success: true,
+            width: decoded.width,
+            height: decoded.height,
+            loop_count: decoded.loop_count,
+            frames: decoded
+                .frames
+                .into_iter()
+                .map(|f| GifFramePayload {
+                    width: f.width,
+                    height: f.height,
+                    delay_ms: f.delay_ms,
+                    rgba_base64: BASE64.encode(&f.rgba),
+                })
+                .collect(),
+            error: None,
+        },
+        Err(e) => GifDecodeResult {
+            success: false,
+            width: 0,
+            height: 0,
+            loop_count: 0,
+            frames: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GifExportFrameInput {
+    pub delay_ms: u32,
+    pub rgba_base64: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GifExportOptions {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub loop_count: u16,
+    pub frames: Vec<GifExportFrameInput>,
+    pub default_path: Option<String>,
+}
+
+/// Exports an animated GIF from RGBA8 frames via `compositor-format`.
+#[tauri::command]
+fn gif_export_frames(options: GifExportOptions) -> ExportTiffResult {
+    let default_name = options
+        .default_path
+        .unwrap_or_else(|| "Compositor_Animation.gif".to_string());
+
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title("Export Animated GIF")
+        .set_file_name(&default_name)
+        .add_filter("Animated GIF (*.gif)", &["gif"])
+        .save_file()
+    else {
+        return ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        };
+    };
+
+    let mut gif_frames = Vec::with_capacity(options.frames.len());
+    for (idx, f) in options.frames.iter().enumerate() {
+        match BASE64.decode(&f.rgba_base64) {
+            Ok(rgba) => gif_frames.push(GifFrame {
+                width: options.width,
+                height: options.height,
+                delay_ms: f.delay_ms,
+                rgba,
+            }),
+            Err(e) => {
+                return ExportTiffResult {
+                    success: false,
+                    canceled: false,
+                    path: None,
+                    error: Some(format!("Invalid RGBA base64 in frame {idx}: {e}")),
+                };
+            }
+        }
+    }
+
+    match encode_gif_frames(
+        options.width,
+        options.height,
+        &gif_frames,
+        options.loop_count,
+    ) {
+        Ok(bytes) => match std::fs::write(&target_path, bytes) {
             Ok(()) => ExportTiffResult {
                 success: true,
                 canceled: false,
@@ -1482,6 +1638,81 @@ fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc:
         "fill_opacity" => {
             apply_fill_opacity(&mut pixels, spec["opacity"].as_f64().unwrap_or(1.0) as f32)
         }
+        "lens_effects" => {
+            let settings: LensEffectsSettings =
+                serde_json::from_value(spec["settings"].clone()).unwrap_or_default();
+            apply_lens_effects(&mut pixels, width, height, &settings);
+        }
+        "volumetric_light" => {
+            let settings: VolumetricLightSettings =
+                serde_json::from_value(spec["settings"].clone()).unwrap_or_default();
+            apply_volumetric_light(&mut pixels, width, height, &settings);
+        }
+        "pen_stroke" => {
+            let points: Vec<StrokePoint> =
+                serde_json::from_value(spec["points"].clone()).unwrap_or_default();
+            let color: [u8; 4] =
+                serde_json::from_value(spec["color"].clone()).unwrap_or([0, 0, 0, 255]);
+            apply_pen_stroke(
+                &mut pixels,
+                width,
+                height,
+                &points,
+                color,
+                spec["radius"].as_f64().unwrap_or(4.0) as f32,
+                spec["taperStart"].as_f64().unwrap_or(0.2) as f32,
+                spec["taperEnd"].as_f64().unwrap_or(0.2) as f32,
+                spec["hardness"].as_f64().unwrap_or(0.85) as f32,
+            );
+        }
+        "pencil_stroke" => {
+            let points: Vec<StrokePoint> =
+                serde_json::from_value(spec["points"].clone()).unwrap_or_default();
+            let color: [u8; 4] =
+                serde_json::from_value(spec["color"].clone()).unwrap_or([30, 30, 30, 255]);
+            apply_pencil_stroke(
+                &mut pixels,
+                width,
+                height,
+                &points,
+                color,
+                spec["radius"].as_f64().unwrap_or(3.0) as f32,
+                spec["grain"].as_f64().unwrap_or(0.65) as f32,
+                spec["opacity"].as_f64().unwrap_or(0.85) as f32,
+            );
+        }
+        "smudge_stroke" => {
+            let points: Vec<StrokePoint> =
+                serde_json::from_value(spec["points"].clone()).unwrap_or_default();
+            apply_smudge_stroke(
+                &mut pixels,
+                width,
+                height,
+                &points,
+                spec["radius"].as_f64().unwrap_or(14.0) as f32,
+                spec["strength"].as_f64().unwrap_or(0.6) as f32,
+            );
+        }
+        "liquify_dab" => {
+            let mode = LiquifyMode::from_name(spec["mode"].as_str().unwrap_or("push"));
+            apply_liquify_dab(
+                &mut pixels,
+                width,
+                height,
+                spec["cx"].as_f64().unwrap_or(0.0) as f32,
+                spec["cy"].as_f64().unwrap_or(0.0) as f32,
+                spec["dx"].as_f64().unwrap_or(0.0) as f32,
+                spec["dy"].as_f64().unwrap_or(0.0) as f32,
+                spec["radius"].as_f64().unwrap_or(40.0) as f32,
+                spec["strength"].as_f64().unwrap_or(0.5) as f32,
+                mode,
+            );
+        }
+        "mesh_warp" => {
+            let grid: MeshWarpGrid = serde_json::from_value(spec["grid"].clone())
+                .map_err(|e| format!("Invalid mesh_warp grid: {e}"))?;
+            apply_mesh_warp(&mut pixels, width, height, &grid);
+        }
         other => return Err(format!("Unknown raw filter op: {other}")),
     }
 
@@ -1515,6 +1746,7 @@ fn build_app_menu(
             &item("export-png", "Export PNG…", Some("CmdOrCtrl+Shift+E"))?,
             &item("export-jpeg", "Export JPEG…", Some("CmdOrCtrl+Alt+Shift+S"))?,
             &item("export-webp", "Export WebP…", None)?,
+            &item("export-gif", "Export Animated GIF…", None)?,
             &item("export-tiff", "Export TIFF…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::quit(app, Some("Exit"))?,
@@ -1597,6 +1829,7 @@ fn build_app_menu(
             &PredefinedMenuItem::separator(app)?,
             &item("layer-effects", "Layer Effects…", None)?,
             &item("layer-fill-opacity", "Fill Opacity…", None)?,
+            &item("layer-gif-frames", "GIF Frames…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("flip-layer-h", "Flip Layer Horizontal", None)?,
             &item("flip-layer-v", "Flip Layer Vertical", None)?,
@@ -1650,6 +1883,12 @@ fn build_app_menu(
             &item("filter-pixelate", "Pixelate…", None)?,
             &item("filter-rgb-split", "RGB Split…", None)?,
             &item("filter-retro-print", "Retro Print…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("filter-lens-effects", "Lens Effects…", None)?,
+            &item("filter-volumetric-light", "Volumetric Light…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("filter-liquify", "Liquify…", None)?,
+            &item("filter-mesh-warp", "Mesh Warp…", None)?,
         ],
     )?;
 
@@ -1764,6 +2003,8 @@ pub fn run() {
             image_decode,
             image_export_tiff,
             image_export_webp,
+            gif_decode_frames,
+            gif_export_frames,
             project_watch,
             set_menu_state,
             comp_inspect,

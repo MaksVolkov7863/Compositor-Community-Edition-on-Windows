@@ -382,3 +382,149 @@ fn test_compositor_v2_filters_and_fill_opacity() {
     apply_fill_opacity(&mut fill, 0.5);
     assert_eq!(fill, vec![200, 100, 50, 100, 10, 20, 30, 0]);
 }
+
+#[test]
+fn test_stage2_lens_volumetric_brushes_and_warp() {
+    use compositor_render::{
+        apply_lens_effects, apply_liquify_dab, apply_mesh_warp, apply_pen_stroke,
+        apply_pencil_stroke, apply_smudge_stroke, apply_volumetric_light, BokehShape,
+        LensEffectsSettings, LiquifyMode, MeshWarpGrid, StrokePoint, VolumetricLightSettings,
+    };
+
+    // 1. Lens Effects (Anamorphic Flare + Starburst + Mist + Prism + Bokeh)
+    let mut scene = vec![0u8; 24 * 24 * 4];
+    for y in 0..24 {
+        for x in 0..24 {
+            let i = (y * 24 + x) * 4;
+            let bright = (10..=13).contains(&x) && (10..=13).contains(&y);
+            let v = if bright { 255 } else { 20 };
+            scene[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let lens_cfg = LensEffectsSettings {
+        anamorphic_flare: 1.0,
+        flare_length: 10.0,
+        starburst: 0.8,
+        starburst_points: 6,
+        starburst_length: 8.0,
+        mist: 0.5,
+        mist_radius: 3.0,
+        prism: 0.5,
+        prism_fringe: 0.8,
+        bokeh_radius: 2.0,
+        bokeh_shape: BokehShape::Hexagon,
+        ..Default::default()
+    };
+    let mut lens_out = scene.clone();
+    apply_lens_effects(&mut lens_out, 24, 24, &lens_cfg);
+    // Horizontal flare should brighten pixel to the left of the highlight
+    assert!(lens_out[(12 * 24 + 8) * 4 + 2] > 20);
+
+    // 2. Volumetric Light
+    let mut vol_out = scene.clone();
+    let vol_cfg = VolumetricLightSettings {
+        light_x: 0.5,
+        light_y: 0.5,
+        exposure: 1.0,
+        samples: 16,
+        ..Default::default()
+    };
+    apply_volumetric_light(&mut vol_out, 24, 24, &vol_cfg);
+    assert!(vol_out[(15 * 24 + 15) * 4] > 20);
+
+    // 3. Pen & Pencil strokes
+    let mut canvas = vec![0u8; 32 * 32 * 4];
+    let stroke = vec![
+        StrokePoint {
+            x: 4.0,
+            y: 16.0,
+            pressure: 0.4,
+        },
+        StrokePoint {
+            x: 16.0,
+            y: 16.0,
+            pressure: 1.0,
+        },
+        StrokePoint {
+            x: 28.0,
+            y: 16.0,
+            pressure: 0.4,
+        },
+    ];
+    apply_pen_stroke(
+        &mut canvas,
+        32,
+        32,
+        &stroke,
+        [255, 0, 0, 255],
+        3.0,
+        0.2,
+        0.2,
+        0.8,
+    );
+    assert!(canvas[(16 * 32 + 16) * 4] > 200);
+    assert_eq!(canvas[(16 * 32 + 16) * 4 + 3], 255);
+
+    apply_pencil_stroke(
+        &mut canvas,
+        32,
+        32,
+        &stroke,
+        [0, 255, 0, 255],
+        2.5,
+        0.6,
+        0.8,
+    );
+    assert!(canvas[(16 * 32 + 16) * 4 + 1] > 0);
+
+    // 4. Smudge stroke carries red into transparent/black region
+    let mut smudge = vec![0u8; 24 * 24 * 4];
+    for y in 0..24 {
+        for x in 0..12 {
+            let i = (y * 24 + x) * 4;
+            smudge[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        }
+    }
+    let smudge_pts = vec![
+        StrokePoint {
+            x: 8.0,
+            y: 12.0,
+            pressure: 1.0,
+        },
+        StrokePoint {
+            x: 16.0,
+            y: 12.0,
+            pressure: 1.0,
+        },
+    ];
+    apply_smudge_stroke(&mut smudge, 24, 24, &smudge_pts, 4.0, 0.8);
+    assert!(smudge[(12 * 24 + 14) * 4] > 20);
+
+    // 5. Liquify Push
+    let mut liq = smudge.clone();
+    apply_liquify_dab(
+        &mut liq,
+        24,
+        24,
+        12.0,
+        12.0,
+        4.0,
+        0.0,
+        6.0,
+        0.9,
+        LiquifyMode::Push,
+    );
+    assert!(liq[(12 * 24 + 13) * 4] > 0);
+
+    // 6. Mesh Warp identity preserves pixels; shifted pin displaces pixels
+    let mut mesh_id = scene.clone();
+    let mut grid = MeshWarpGrid::identity(3, 3);
+    apply_mesh_warp(&mut mesh_id, 24, 24, &grid);
+    assert_eq!(mesh_id[(12 * 24 + 12) * 4], 255);
+
+    // Shift center pin right by +0.15
+    grid.points[4][0] += 0.15;
+    let mut mesh_warped = scene;
+    apply_mesh_warp(&mut mesh_warped, 24, 24, &grid);
+    assert_ne!(mesh_warped, mesh_id);
+}

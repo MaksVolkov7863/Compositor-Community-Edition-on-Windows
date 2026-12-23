@@ -3417,6 +3417,328 @@ class CompositorEngine {
         return true;
     }
 
+    // --- Stage 2: Lens Effects, Volumetric Light, Pen/Pencil/Smudge, Liquify, Mesh Warp, Animated GIF ---
+
+    applyLensEffects(settings = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Lens Effects', (rust, px) =>
+            rust.applyLensEffects(px, layer.width, layer.height, settings, mask)
+        )) return true;
+        // JS fallback for Electron/Node: apply mist/flare highlight boost
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const boost = (settings.mist || 0) * 0.4 + (settings.anamorphicFlare || 0) * 0.35 + (settings.starburst || 0) * 0.3;
+        const thresh = (settings.threshold !== undefined ? settings.threshold : 0.72) * 255;
+        if (boost > 0.01) {
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] === 0 || (mask && mask[i >> 2] === 0)) continue;
+                const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+                if (lum > thresh) {
+                    const add = (lum - thresh) * boost;
+                    data[i] = Math.min(255, Math.round(data[i] + add));
+                    data[i + 1] = Math.min(255, Math.round(data[i + 1] + add));
+                    data[i + 2] = Math.min(255, Math.round(data[i + 2] + add));
+                }
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: Lens Effects');
+        this.render();
+        return true;
+    }
+
+    applyVolumetricLight(settings = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Volumetric Light', (rust, px) =>
+            rust.applyVolumetricLight(px, layer.width, layer.height, settings, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const src = new Uint8ClampedArray(data);
+        const w = layer.width, h = layer.height;
+        const lx = (settings.lightX !== undefined ? settings.lightX : 0.5) * (w - 1);
+        const ly = (settings.lightY !== undefined ? settings.lightY : 0.2) * (h - 1);
+        const samples = Math.max(8, Math.min(32, settings.samples || 16));
+        const density = settings.density !== undefined ? settings.density : 0.85;
+        const decay = settings.decay !== undefined ? settings.decay : 0.95;
+        const exposure = settings.exposure !== undefined ? settings.exposure : 0.75;
+        const thresh = (settings.threshold !== undefined ? settings.threshold : 0.55) * 255;
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                if (src[i + 3] === 0 || (mask && mask[y * w + x] === 0)) continue;
+                let sx = x, sy = y, illum = 1.0, ar = 0, ag = 0, ab = 0;
+                const dx = (x - lx) * density / samples, dy = (y - ly) * density / samples;
+                for (let s = 0; s < samples; s++) {
+                    sx -= dx; sy -= dy;
+                    const ix = Math.max(0, Math.min(w - 1, Math.round(sx)));
+                    const iy = Math.max(0, Math.min(h - 1, Math.round(sy)));
+                    const si = (iy * w + ix) * 4;
+                    const lum = 0.2126 * src[si] + 0.7152 * src[si + 1] + 0.0722 * src[si + 2];
+                    if (lum > thresh) {
+                        const f = ((lum - thresh) / Math.max(1, 255 - thresh)) * illum;
+                        ar += src[si] * f; ag += src[si + 1] * f; ab += src[si + 2] * f;
+                    }
+                    illum *= decay;
+                }
+                const sc = exposure / (samples * 0.35);
+                data[i] = Math.min(255, Math.round(src[i] + ar * sc));
+                data[i + 1] = Math.min(255, Math.round(src[i + 1] + ag * sc));
+                data[i + 2] = Math.min(255, Math.round(src[i + 2] + ab * sc));
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Filter: Volumetric Light');
+        this.render();
+        return true;
+    }
+
+    _hexToRgba(hex, alpha = 255) {
+        const clean = (hex || '#000000').replace('#', '');
+        const n = parseInt(clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean, 16) || 0;
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255, alpha];
+    }
+
+    applyPenStroke(points, options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || !points || points.length === 0) return false;
+        const color = options.color || this._hexToRgba(this.foregroundColor, 255);
+        const radius = options.radius !== undefined ? options.radius : Math.max(1, (this.brushSize || 8) * 0.5);
+        const taperStart = options.taperStart !== undefined ? options.taperStart : 0.2;
+        const taperEnd = options.taperEnd !== undefined ? options.taperEnd : 0.2;
+        const hardness = options.hardness !== undefined ? options.hardness : 0.85;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Pen Stroke', (rust, px) =>
+            rust.applyPenStroke(px, layer.width, layer.height, points, color, radius, taperStart, taperEnd, hardness, mask)
+        )) return true;
+        layer.ctx.save();
+        layer.ctx.strokeStyle = `rgba(${color[0]},${color[1]},${color[2]},${color[3] / 255})`;
+        layer.ctx.lineCap = 'round';
+        layer.ctx.lineJoin = 'round';
+        layer.ctx.lineWidth = radius * 2;
+        layer.ctx.beginPath();
+        layer.ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) layer.ctx.lineTo(points[i].x, points[i].y);
+        layer.ctx.stroke();
+        layer.ctx.restore();
+        this.recordHistory('Pen Stroke');
+        this.render();
+        return true;
+    }
+
+    applyPencilStroke(points, options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || !points || points.length === 0) return false;
+        const color = options.color || this._hexToRgba(this.foregroundColor, 255);
+        const radius = options.radius !== undefined ? options.radius : Math.max(1, (this.brushSize || 6) * 0.4);
+        const grain = options.grain !== undefined ? options.grain : 0.65;
+        const opacity = options.opacity !== undefined ? options.opacity : 0.85;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Pencil Stroke', (rust, px) =>
+            rust.applyPencilStroke(px, layer.width, layer.height, points, color, radius, grain, opacity, mask)
+        )) return true;
+        layer.ctx.save();
+        layer.ctx.strokeStyle = `rgba(${color[0]},${color[1]},${color[2]},${(color[3] / 255) * opacity})`;
+        layer.ctx.lineCap = 'round';
+        layer.ctx.lineWidth = radius * 2;
+        layer.ctx.beginPath();
+        layer.ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) layer.ctx.lineTo(points[i].x, points[i].y);
+        layer.ctx.stroke();
+        layer.ctx.restore();
+        this.recordHistory('Pencil Stroke');
+        this.render();
+        return true;
+    }
+
+    applySmudgeStroke(points, options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || !points || points.length < 2) return false;
+        const radius = options.radius !== undefined ? options.radius : Math.max(2, (this.brushSize || 20) * 0.5);
+        const strength = options.strength !== undefined ? options.strength : 0.6;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Smudge', (rust, px) =>
+            rust.applySmudgeStroke(px, layer.width, layer.height, points, radius, strength, mask)
+        )) return true;
+        this.recordHistory('Smudge');
+        this.render();
+        return true;
+    }
+
+    applyLiquifyDab(cx, cy, dx, dy, options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx) return false;
+        const radius = options.radius !== undefined ? options.radius : 40;
+        const strength = options.strength !== undefined ? options.strength : 0.5;
+        const mode = options.mode || 'push';
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Liquify', (rust, px) =>
+            rust.applyLiquifyDab(px, layer.width, layer.height, cx, cy, dx, dy, radius, strength, mode, mask)
+        )) return true;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const src = new Uint8ClampedArray(data);
+        const w = layer.width, h = layer.height;
+        const r = Math.max(2, radius), r2 = r * r;
+        const x0 = Math.max(0, Math.floor(cx - r)), y0 = Math.max(0, Math.floor(cy - r));
+        const x1 = Math.min(w - 1, Math.ceil(cx + r)), y1 = Math.min(h - 1, Math.ceil(cy + r));
+        for (let y = y0; y <= y1; y++) {
+            const ry = y - cy;
+            for (let x = x0; x <= x1; x++) {
+                const rx = x - cx, d2 = rx * rx + ry * ry;
+                if (d2 >= r2 || (mask && mask[y * w + x] === 0)) continue;
+                const falloff = Math.pow(1 - d2 / r2, 2) * strength;
+                let sx = x, sy = y;
+                if (mode === 'push') { sx = x - dx * falloff; sy = y - dy * falloff; }
+                else if (mode === 'bloat') { sx = cx + rx * (1 - 0.55 * falloff); sy = cy + ry * (1 - 0.55 * falloff); }
+                else if (mode === 'pinch') { sx = cx + rx * (1 + 0.75 * falloff); sy = cy + ry * (1 + 0.75 * falloff); }
+                else {
+                    const th = (mode === 'twirl-ccw' ? -1 : 1) * falloff * 1.25;
+                    sx = cx + rx * Math.cos(th) - ry * Math.sin(th);
+                    sy = cy + rx * Math.sin(th) + ry * Math.cos(th);
+                }
+                const ix = Math.max(0, Math.min(w - 1, Math.round(sx)));
+                const iy = Math.max(0, Math.min(h - 1, Math.round(sy)));
+                const di = (y * w + x) * 4, si = (iy * w + ix) * 4;
+                data[di] = src[si]; data[di + 1] = src[si + 1]; data[di + 2] = src[si + 2]; data[di + 3] = src[si + 3];
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Liquify');
+        this.render();
+        return true;
+    }
+
+    applyMeshWarp(grid) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || !grid || !Array.isArray(grid.points)) return false;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Mesh Warp', (rust, px) =>
+            rust.applyMeshWarp(px, layer.width, layer.height, grid, mask)
+        )) return true;
+        // JS bilinear fallback for Electron/Node
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const src = new Uint8ClampedArray(data);
+        const w = layer.width, h = layer.height;
+        const cols = grid.cols, rows = grid.rows, pts = grid.points;
+        const evalDisp = (u, v) => {
+            const fu = Math.max(0, Math.min(1, u)) * (cols - 1);
+            const fv = Math.max(0, Math.min(1, v)) * (rows - 1);
+            const c0 = Math.min(cols - 2, Math.floor(fu)), r0 = Math.min(rows - 2, Math.floor(fv));
+            const tu = fu - c0, tv = fv - r0;
+            const p00 = pts[r0 * cols + c0], p10 = pts[r0 * cols + c0 + 1];
+            const p01 = pts[(r0 + 1) * cols + c0], p11 = pts[(r0 + 1) * cols + c0 + 1];
+            const tx = (p00[0] + (p10[0] - p00[0]) * tu) * (1 - tv) + (p01[0] + (p11[0] - p01[0]) * tu) * tv;
+            const ty = (p00[1] + (p10[1] - p00[1]) * tu) * (1 - tv) + (p01[1] + (p11[1] - p01[1]) * tu) * tv;
+            return [tx - u, ty - v];
+        };
+        for (let y = 0; y < h; y++) {
+            const v = y / Math.max(1, h - 1);
+            for (let x = 0; x < w; x++) {
+                if (mask && mask[y * w + x] === 0) continue;
+                const u = x / Math.max(1, w - 1);
+                let su = u, sv = v;
+                for (let it = 0; it < 3; it++) { const d = evalDisp(su, sv); su = u - d[0]; sv = v - d[1]; }
+                const sx = Math.round(su * (w - 1)), sy = Math.round(sv * (h - 1));
+                const di = (y * w + x) * 4;
+                if (sx < 0 || sy < 0 || sx >= w || sy >= h) {
+                    data[di] = data[di + 1] = data[di + 2] = data[di + 3] = 0;
+                } else {
+                    const si = (sy * w + sx) * 4;
+                    data[di] = src[si]; data[di + 1] = src[si + 1]; data[di + 2] = src[si + 2]; data[di + 3] = src[si + 3];
+                }
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
+        this.recordHistory('Mesh Warp');
+        this.render();
+        return true;
+    }
+
+    // --- Animated GIF Layer (.comp v17) frame management ---
+
+    initGifLayer(layer, frames = null, loopCount = 0) {
+        if (!layer || !layer.ctx) return null;
+        if (!frames || frames.length === 0) {
+            const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+            frames = [{ delayMs: 100, rgba: new Uint8ClampedArray(img.data) }];
+        }
+        layer.gif = {
+            loopCount: loopCount || 0,
+            activeFrame: 0,
+            frames: frames.map(f => ({
+                delayMs: Math.max(10, parseInt(f.delayMs, 10) || 100),
+                rgba: new Uint8ClampedArray(f.rgba)
+            }))
+        };
+        this.selectGifFrame(layer, 0);
+        return layer.gif;
+    }
+
+    selectGifFrame(layer, index) {
+        if (!layer || !layer.gif || !layer.ctx) return false;
+        const frames = layer.gif.frames;
+        if (!frames || frames.length === 0) return false;
+        // Save current canvas edits back to previous active frame
+        const prev = layer.gif.activeFrame;
+        if (prev >= 0 && prev < frames.length && frames[prev].rgba.length === layer.width * layer.height * 4) {
+            const cur = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+            frames[prev].rgba.set(cur.data);
+        }
+        const idx = Math.max(0, Math.min(frames.length - 1, index));
+        layer.gif.activeFrame = idx;
+        const img = layer.ctx.createImageData(layer.width, layer.height);
+        img.data.set(frames[idx].rgba);
+        layer.ctx.putImageData(img, 0, 0);
+        this.render();
+        return true;
+    }
+
+    reorderGifFrame(layer, fromIndex, toIndex) {
+        if (!layer || !layer.gif) return false;
+        const frames = layer.gif.frames;
+        if (fromIndex < 0 || fromIndex >= frames.length || toIndex < 0 || toIndex >= frames.length) return false;
+        const [moved] = frames.splice(fromIndex, 1);
+        frames.splice(toIndex, 0, moved);
+        layer.gif.activeFrame = toIndex;
+        this.recordHistory('Reorder GIF Frame');
+        return true;
+    }
+
+    setGifFrameDelay(layer, index, delayMs) {
+        if (!layer || !layer.gif || !layer.gif.frames[index]) return false;
+        layer.gif.frames[index].delayMs = Math.max(10, Math.min(10000, parseInt(delayMs, 10) || 100));
+        return true;
+    }
+
+    duplicateGifFrame(layer, index) {
+        if (!layer || !layer.gif || !layer.gif.frames[index]) return false;
+        this.selectGifFrame(layer, index);
+        const src = layer.gif.frames[index];
+        layer.gif.frames.splice(index + 1, 0, {
+            delayMs: src.delayMs,
+            rgba: new Uint8ClampedArray(src.rgba)
+        });
+        this.selectGifFrame(layer, index + 1);
+        this.recordHistory('Duplicate GIF Frame');
+        return true;
+    }
+
+    deleteGifFrame(layer, index) {
+        if (!layer || !layer.gif || layer.gif.frames.length <= 1) return false;
+        layer.gif.frames.splice(index, 1);
+        const nextIdx = Math.min(index, layer.gif.frames.length - 1);
+        layer.gif.activeFrame = -1;
+        this.selectGifFrame(layer, nextIdx);
+        this.recordHistory('Delete GIF Frame');
+        return true;
+    }
+
     // --- Blur Brush Tool (Mac BlurBrush parity) ---
     applyBlurBrush(x, y, radius = 20, strength = 0.8, isMask = false) {
         const layer = this.getActiveLayer();

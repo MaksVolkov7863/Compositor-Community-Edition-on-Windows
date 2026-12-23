@@ -249,3 +249,31 @@ fn test_webp_roundtrip() {
     assert_eq!(decoded.format, "webp");
     assert_eq!(decoded.rgba, rgba);
 }
+
+#[test]
+fn test_gif_animation_roundtrip() {
+    use compositor_format::{decode_gif_frames, encode_gif_frames, GifFrame};
+
+    let f1 = GifFrame {
+        width: 4,
+        height: 4,
+        delay_ms: 120,
+        rgba: [255, 0, 0, 255].repeat(16),
+    };
+    let f2 = GifFrame {
+        width: 4,
+        height: 4,
+        delay_ms: 250,
+        rgba: [0, 0, 255, 255].repeat(16),
+    };
+    let gif_bytes = encode_gif_frames(4, 4, &[f1, f2], 0).expect("encode gif");
+    assert_eq!(&gif_bytes[..6], b"GIF89a");
+
+    let decoded = decode_gif_frames(&gif_bytes).expect("decode gif");
+    assert_eq!((decoded.width, decoded.height), (4, 4));
+    assert_eq!(decoded.frames.len(), 2);
+    assert_eq!(decoded.frames[0].delay_ms, 120);
+    assert_eq!(decoded.frames[1].delay_ms, 250);
+    assert_eq!(decoded.frames[0].rgba[0], 255);
+    assert_eq!(decoded.frames[1].rgba[2], 255);
+}

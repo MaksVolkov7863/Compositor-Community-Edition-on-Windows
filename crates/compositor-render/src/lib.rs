@@ -2,17 +2,23 @@
 //! Camera Raw, perspective warp, layer effects, tools, and selection masks.
 
 pub mod blend;
+pub mod brushes_warp;
 pub mod camera_raw;
 pub mod curves;
 pub mod effects;
 pub mod filters;
 pub mod filters_v2;
+pub mod lens;
 pub mod selection;
 pub mod tile;
 pub mod tools;
 pub mod warp;
 
 pub use blend::{blend_pixels, blend_pixels_simd};
+pub use brushes_warp::{
+    apply_liquify_dab, apply_mesh_warp, apply_pen_stroke, apply_pencil_stroke, apply_smudge_stroke,
+    LiquifyMode, MeshWarpGrid, StrokePoint,
+};
 pub use camera_raw::{apply_camera_raw, CameraRawSettings};
 pub use curves::{CurvePoint, CurvesSettings};
 pub use effects::{
@@ -29,6 +35,11 @@ pub use filters::{
 pub use filters_v2::{
     apply_pixelate, apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
     apply_tonal_contrast,
+};
+pub use lens::{
+    apply_anamorphic_flare, apply_bokeh, apply_lens_effects, apply_mist, apply_prism,
+    apply_starburst, apply_volumetric_light, BokehShape, LensEffectsSettings,
+    VolumetricLightSettings,
 };
 pub use selection::{
     feather_mask, grow_mask, invert_mask, mask_bounds, rasterize_polygon, MaskBounds,

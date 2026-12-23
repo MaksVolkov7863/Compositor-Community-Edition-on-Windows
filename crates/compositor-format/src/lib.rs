@@ -1,6 +1,7 @@
-//! Project package (.comp v1–v11), PSD/PSB (composite & per-layer), HEIC (WIC), and raster image serialization.
+//! Project package (.comp v1–v25), PSD/PSB (composite & per-layer), Animated GIF, HEIC (WIC), and raster image serialization.
 
 pub mod comp;
+pub mod gif_anim;
 pub mod heic;
 pub mod psd;
 pub mod raster;
@@ -9,6 +10,7 @@ pub use comp::{
     CompDimensions, CompDocument, CompGuide, CompLayerRecord, CompLayerTransform, CompManifest,
     CompPackage, FormatError, COMP_FORMAT_ID,
 };
+pub use gif_anim::{decode_gif_frames, encode_gif_frames, DecodedGif, GifFrame};
 pub use heic::decode_heic_file;
 pub use psd::{
     decode_psd_composite, decode_psd_layers, read_psd, DecodedPsdDocument, DecodedPsdLayer,

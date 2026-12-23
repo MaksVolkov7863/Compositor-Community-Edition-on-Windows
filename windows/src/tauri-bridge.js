@@ -233,6 +233,59 @@
         applyFillOpacity: (rgba, opacity = 1.0, mask = null) =>
             invokeRawFilter(rgba, { op: 'fill_opacity', opacity }, mask),
 
+        applyLensEffects: (rgba, width, height, settings, mask = null) =>
+            invokeRawFilter(rgba, { op: 'lens_effects', width, height, settings: settings || {} }, mask),
+
+        applyVolumetricLight: (rgba, width, height, settings, mask = null) =>
+            invokeRawFilter(rgba, { op: 'volumetric_light', width, height, settings: settings || {} }, mask),
+
+        applyPenStroke: (rgba, width, height, points, color, radius = 4, taperStart = 0.2, taperEnd = 0.2, hardness = 0.85, mask = null) =>
+            invokeRawFilter(rgba, {
+                op: 'pen_stroke', width, height, points, color, radius, taperStart, taperEnd, hardness
+            }, mask),
+
+        applyPencilStroke: (rgba, width, height, points, color, radius = 3, grain = 0.65, opacity = 0.85, mask = null) =>
+            invokeRawFilter(rgba, {
+                op: 'pencil_stroke', width, height, points, color, radius, grain, opacity
+            }, mask),
+
+        applySmudgeStroke: (rgba, width, height, points, radius = 14, strength = 0.6, mask = null) =>
+            invokeRawFilter(rgba, { op: 'smudge_stroke', width, height, points, radius, strength }, mask),
+
+        applyLiquifyDab: (rgba, width, height, cx, cy, dx, dy, radius = 40, strength = 0.5, mode = 'push', mask = null) =>
+            invokeRawFilter(rgba, { op: 'liquify_dab', width, height, cx, cy, dx, dy, radius, strength, mode }, mask),
+
+        applyMeshWarp: (rgba, width, height, grid, mask = null) =>
+            invokeRawFilter(rgba, { op: 'mesh_warp', width, height, grid }, mask),
+
+        decodeGifFrames: async (filePath) => {
+            const res = await invoke('gif_decode_frames', { filePath });
+            if (res && res.success && Array.isArray(res.frames)) {
+                for (const f of res.frames) {
+                    if (typeof f.rgbaBase64 === 'string') {
+                        f.rgba = base64ToUint8(f.rgbaBase64);
+                    }
+                }
+            }
+            return res;
+        },
+
+        exportGif: (options) => {
+            const frames = (options.frames || []).map(f => ({
+                delayMs: f.delayMs || 100,
+                rgbaBase64: uint8ToBase64(toUint8(f.rgba))
+            }));
+            return invoke('gif_export_frames', {
+                options: {
+                    width: options.width,
+                    height: options.height,
+                    loopCount: options.loopCount || 0,
+                    frames,
+                    defaultPath: options.defaultPath || null
+                }
+            });
+        },
+
         applyColorOverlay: async (rgba, effect) => {
             const buf = await invoke('rust_apply_color_overlay', { rgbaBase64: uint8ToBase64(rgba), effect });
             return new Uint8ClampedArray(buf);

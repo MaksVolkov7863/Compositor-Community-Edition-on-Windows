@@ -28,6 +28,7 @@
                         <div class="dropdown-item" onclick="triggerAction('export-png')">Export PNG…<span class="shortcut">Ctrl+Shift+E</span></div>
                         <div class="dropdown-item" onclick="triggerAction('export-jpeg')">Export JPEG…<span class="shortcut">Ctrl+Alt+Shift+S</span></div>
                         <div class="dropdown-item" onclick="triggerAction('export-webp')">Export WebP…</div>
+                        <div class="dropdown-item" onclick="triggerAction('export-gif')">Export Animated GIF…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-tiff')">Export TIFF…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('close-tab')">Close Tab<span class="shortcut">Ctrl+W</span></div>
@@ -81,6 +82,7 @@
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('layer-effects')">Layer Effects…</div>
                         <div class="dropdown-item" onclick="triggerAction('layer-fill-opacity')">Fill Opacity…</div>
+                        <div class="dropdown-item" onclick="triggerAction('layer-gif-frames')">GIF Frames…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('flip-layer-h')">Flip Layer Horizontal</div>
                         <div class="dropdown-item" onclick="triggerAction('flip-layer-v')">Flip Layer Vertical</div>
@@ -116,6 +118,12 @@
                         <div class="dropdown-item" onclick="triggerAction('filter-pixelate')">Pixelate…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-rgb-split')">RGB Split…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-retro-print')">Retro Print…</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-lens-effects')">Lens Effects…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-volumetric-light')">Volumetric Light…</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-liquify')">Liquify…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-mesh-warp')">Mesh Warp…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('remove-background')">Remove Background</div>
                     </div>
@@ -880,6 +888,195 @@
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeModal('modalFillOpacity')">Cancel</button>
                 <button class="btn btn-primary" onclick="confirmFillOpacity()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Lens Effects Dialog -->
+    <div class="modal-overlay" id="modalLensEffects">
+        <div class="modal-dialog" style="width:440px;">
+            <div class="modal-header">
+                <span>Lens Effects</span>
+                <button class="modal-close-btn" onclick="closeModal('modalLensEffects')">×</button>
+            </div>
+            <div class="modal-content" style="max-height:70vh; overflow-y:auto;">
+                <div class="form-row">
+                    <span class="form-label">Anamorphic Flare:</span>
+                    <input type="range" id="lensFlareSlider" class="option-slider" min="0" max="200" value="0" style="flex:1" oninput="document.getElementById('lensFlareVal').value=this.value">
+                    <input type="number" id="lensFlareVal" class="option-input" value="0" min="0" max="200" style="width:52px" onchange="document.getElementById('lensFlareSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Starburst:</span>
+                    <input type="range" id="lensStarSlider" class="option-slider" min="0" max="200" value="0" style="flex:1" oninput="document.getElementById('lensStarVal').value=this.value">
+                    <input type="number" id="lensStarVal" class="option-input" value="0" min="0" max="200" style="width:52px" onchange="document.getElementById('lensStarSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Mist / Halation:</span>
+                    <input type="range" id="lensMistSlider" class="option-slider" min="0" max="150" value="35" style="flex:1" oninput="document.getElementById('lensMistVal').value=this.value">
+                    <input type="number" id="lensMistVal" class="option-input" value="35" min="0" max="150" style="width:52px" onchange="document.getElementById('lensMistSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Prism:</span>
+                    <input type="range" id="lensPrismSlider" class="option-slider" min="0" max="150" value="0" style="flex:1" oninput="document.getElementById('lensPrismVal').value=this.value">
+                    <input type="number" id="lensPrismVal" class="option-input" value="0" min="0" max="150" style="width:52px" onchange="document.getElementById('lensPrismSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Prism Fringe:</span>
+                    <input type="range" id="lensFringeSlider" class="option-slider" min="0" max="100" value="60" style="flex:1" oninput="document.getElementById('lensFringeVal').value=this.value">
+                    <input type="number" id="lensFringeVal" class="option-input" value="60" min="0" max="100" style="width:52px" onchange="document.getElementById('lensFringeSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Bokeh Radius:</span>
+                    <input type="range" id="lensBokehSlider" class="option-slider" min="0" max="20" value="0" style="flex:1" oninput="document.getElementById('lensBokehVal').value=this.value">
+                    <input type="number" id="lensBokehVal" class="option-input" value="0" min="0" max="20" style="width:52px" onchange="document.getElementById('lensBokehSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Bokeh Shape:</span>
+                    <select id="lensBokehShape" class="option-select" style="flex:1;">
+                        <option value="round">Round</option>
+                        <option value="hexagon">Hexagon</option>
+                        <option value="oval">Oval (Anamorphic)</option>
+                        <option value="cats-eye">Cat's Eye</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalLensEffects')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmLensEffects()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Volumetric Light Dialog with Interactive Light Source Pad -->
+    <div class="modal-overlay" id="modalVolumetricLight">
+        <div class="modal-dialog" style="width:420px;">
+            <div class="modal-header">
+                <span>Volumetric Light</span>
+                <button class="modal-close-btn" onclick="closeModal('modalVolumetricLight')">×</button>
+            </div>
+            <div class="modal-content">
+                <div style="margin-bottom:10px; text-align:center;">
+                    <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">Click or drag to place Light Source</div>
+                    <canvas id="volLightPad" width="320" height="160" style="border:1px solid var(--border-color); border-radius:4px; background:#18181b; cursor:crosshair;"></canvas>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Exposure:</span>
+                    <input type="range" id="volExpSlider" class="option-slider" min="0" max="200" value="75" style="flex:1" oninput="document.getElementById('volExpVal').value=this.value">
+                    <input type="number" id="volExpVal" class="option-input" value="75" min="0" max="200" style="width:52px" onchange="document.getElementById('volExpSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Density:</span>
+                    <input type="range" id="volDensitySlider" class="option-slider" min="10" max="150" value="85" style="flex:1" oninput="document.getElementById('volDensityVal').value=this.value">
+                    <input type="number" id="volDensityVal" class="option-input" value="85" min="10" max="150" style="width:52px" onchange="document.getElementById('volDensitySlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Threshold:</span>
+                    <input type="range" id="volThreshSlider" class="option-slider" min="0" max="95" value="55" style="flex:1" oninput="document.getElementById('volThreshVal').value=this.value">
+                    <input type="number" id="volThreshVal" class="option-input" value="55" min="0" max="95" style="width:52px" onchange="document.getElementById('volThreshSlider').value=this.value">
+                    <span>%</span>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalVolumetricLight')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmVolumetricLight()">Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Liquify Dialog with Interactive Brush Canvas -->
+    <div class="modal-overlay" id="modalLiquify">
+        <div class="modal-dialog" style="width:460px;">
+            <div class="modal-header">
+                <span>Liquify</span>
+                <button class="modal-close-btn" onclick="closeModal('modalLiquify')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Mode:</span>
+                    <select id="liquifyModeSelect" class="option-select" style="flex:1;">
+                        <option value="push">Push (Forward Warp)</option>
+                        <option value="bloat">Bloat</option>
+                        <option value="pinch">Pinch</option>
+                        <option value="twirl-cw">Twirl Clockwise</option>
+                        <option value="twirl-ccw">Twirl Counter-Clockwise</option>
+                    </select>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Brush Size:</span>
+                    <input type="range" id="liquifyRadiusSlider" class="option-slider" min="8" max="150" value="40" style="flex:1" oninput="document.getElementById('liquifyRadiusVal').value=this.value">
+                    <input type="number" id="liquifyRadiusVal" class="option-input" value="40" min="8" max="150" style="width:52px" onchange="document.getElementById('liquifyRadiusSlider').value=this.value">
+                    <span>px</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Strength:</span>
+                    <input type="range" id="liquifyStrengthSlider" class="option-slider" min="5" max="100" value="50" style="flex:1" oninput="document.getElementById('liquifyStrengthVal').value=this.value">
+                    <input type="number" id="liquifyStrengthVal" class="option-input" value="50" min="5" max="100" style="width:52px" onchange="document.getElementById('liquifyStrengthSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div style="text-align:center; margin-top:8px;">
+                    <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">Drag directly on preview to warp active layer</div>
+                    <canvas id="liquifyPreviewCanvas" width="360" height="220" style="border:1px solid var(--border-color); border-radius:4px; background:#18181b; cursor:crosshair;"></canvas>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" onclick="closeModal('modalLiquify')">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Mesh Warp Dialog with Interactive Draggable Pin Grid -->
+    <div class="modal-overlay" id="modalMeshWarp">
+        <div class="modal-dialog" style="width:460px;">
+            <div class="modal-header">
+                <span>Mesh Warp (Bezier Grid)</span>
+                <button class="modal-close-btn" onclick="closeModal('modalMeshWarp')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Grid Size:</span>
+                    <select id="meshGridSize" class="option-select" style="flex:1;" onchange="resetMeshWarpGrid()">
+                        <option value="3" selected>3 × 3 Pins</option>
+                        <option value="4">4 × 4 Pins</option>
+                    </select>
+                    <button class="btn btn-secondary" onclick="resetMeshWarpGrid()">Reset</button>
+                </div>
+                <div style="text-align:center; margin:8px 0;">
+                    <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">Drag blue control pins to deform the layer</div>
+                    <canvas id="meshWarpCanvas" width="360" height="220" style="border:1px solid var(--border-color); border-radius:4px; background:#18181b; cursor:grab;"></canvas>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalMeshWarp')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmMeshWarp()">Apply Warp</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Animated GIF Frames Editor Dialog (.comp v17) -->
+    <div class="modal-overlay" id="modalGifFrames">
+        <div class="modal-dialog" style="width:480px;">
+            <div class="modal-header">
+                <span>Animated GIF Frames</span>
+                <button class="modal-close-btn" onclick="closeGifFramesModal()">×</button>
+            </div>
+            <div class="modal-content">
+                <div style="display:flex; gap:8px; margin-bottom:10px;">
+                    <button class="btn btn-secondary" id="gifPlayBtn" onclick="toggleGifPlayback()">▶ Play</button>
+                    <button class="btn btn-secondary" onclick="gifDuplicateActiveFrame()">+ Duplicate Frame</button>
+                    <button class="btn btn-secondary" onclick="handleExportGif()">Export GIF…</button>
+                </div>
+                <div id="gifFrameList" style="max-height:240px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; border:1px solid var(--border-color); border-radius:4px; padding:8px; background:var(--bg-secondary);"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" onclick="closeGifFramesModal()">Done</button>
             </div>
         </div>
     </div>
@@ -1672,6 +1869,312 @@
             closeModal('modalFillOpacity');
         }
 
+        // --- Stage 2: Lens Effects, Volumetric Light, Liquify, Mesh Warp, Animated GIF UI ---
+
+        function confirmLensEffects() {
+            engine.applyLensEffects({
+                anamorphicFlare: (parseFloat(document.getElementById('lensFlareVal').value) || 0) / 100,
+                starburst: (parseFloat(document.getElementById('lensStarVal').value) || 0) / 100,
+                mist: (parseFloat(document.getElementById('lensMistVal').value) || 0) / 100,
+                prism: (parseFloat(document.getElementById('lensPrismVal').value) || 0) / 100,
+                prismFringe: (parseFloat(document.getElementById('lensFringeVal').value) || 60) / 100,
+                bokehRadius: parseFloat(document.getElementById('lensBokehVal').value) || 0,
+                bokehShape: document.getElementById('lensBokehShape').value || 'round'
+            });
+            closeModal('modalLensEffects');
+        }
+
+        let volLightPos = { x: 0.5, y: 0.2 };
+        let volLightPadBound = false;
+
+        function drawVolLightPad() {
+            const pad = document.getElementById('volLightPad');
+            if (!pad) return;
+            const ctx = pad.getContext('2d');
+            ctx.clearRect(0, 0, pad.width, pad.height);
+            if (engine.canvas) ctx.drawImage(engine.canvas, 0, 0, pad.width, pad.height);
+            const px = volLightPos.x * pad.width, py = volLightPos.y * pad.height;
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(px, py, 10, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(px - 16, py); ctx.lineTo(px + 16, py); ctx.moveTo(px, py - 16); ctx.lineTo(px, py + 16); ctx.stroke();
+        }
+
+        function openVolumetricLightModal() {
+            openModal('modalVolumetricLight');
+            drawVolLightPad();
+            if (!volLightPadBound) {
+                volLightPadBound = true;
+                const pad = document.getElementById('volLightPad');
+                let dragging = false;
+                const updatePos = (e) => {
+                    const r = pad.getBoundingClientRect();
+                    volLightPos.x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+                    volLightPos.y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+                    drawVolLightPad();
+                };
+                pad.addEventListener('pointerdown', (e) => { dragging = true; updatePos(e); });
+                pad.addEventListener('pointermove', (e) => { if (dragging) updatePos(e); });
+                window.addEventListener('pointerup', () => { dragging = false; });
+            }
+        }
+
+        function confirmVolumetricLight() {
+            engine.applyVolumetricLight({
+                lightX: volLightPos.x,
+                lightY: volLightPos.y,
+                exposure: (parseFloat(document.getElementById('volExpVal').value) || 75) / 100,
+                density: (parseFloat(document.getElementById('volDensityVal').value) || 85) / 100,
+                threshold: (parseFloat(document.getElementById('volThreshVal').value) || 55) / 100
+            });
+            closeModal('modalVolumetricLight');
+        }
+
+        let liquifyPadBound = false;
+        function drawLiquifyPreview() {
+            const c = document.getElementById('liquifyPreviewCanvas');
+            const layer = engine.getActiveLayer();
+            if (!c || !layer || !layer.canvas) return;
+            const ctx = c.getContext('2d');
+            ctx.clearRect(0, 0, c.width, c.height);
+            ctx.drawImage(layer.canvas, 0, 0, c.width, c.height);
+        }
+
+        function openLiquifyModal() {
+            openModal('modalLiquify');
+            drawLiquifyPreview();
+            if (!liquifyPadBound) {
+                liquifyPadBound = true;
+                const c = document.getElementById('liquifyPreviewCanvas');
+                let dragging = false, lastX = 0, lastY = 0;
+                const toLayerCoords = (e) => {
+                    const r = c.getBoundingClientRect();
+                    const layer = engine.getActiveLayer();
+                    if (!layer) return { x: 0, y: 0 };
+                    return {
+                        x: ((e.clientX - r.left) / r.width) * layer.width,
+                        y: ((e.clientY - r.top) / r.height) * layer.height
+                    };
+                };
+                c.addEventListener('pointerdown', (e) => {
+                    dragging = true;
+                    const p = toLayerCoords(e); lastX = p.x; lastY = p.y;
+                });
+                c.addEventListener('pointermove', (e) => {
+                    if (!dragging) return;
+                    const p = toLayerCoords(e);
+                    const dx = p.x - lastX, dy = p.y - lastY;
+                    lastX = p.x; lastY = p.y;
+                    engine.applyLiquifyDab(p.x, p.y, dx, dy, {
+                        mode: document.getElementById('liquifyModeSelect').value || 'push',
+                        radius: parseFloat(document.getElementById('liquifyRadiusVal').value) || 40,
+                        strength: (parseFloat(document.getElementById('liquifyStrengthVal').value) || 50) / 100
+                    });
+                    setTimeout(drawLiquifyPreview, 25);
+                });
+                window.addEventListener('pointerup', () => { dragging = false; });
+            }
+        }
+
+        let meshWarpState = { cols: 3, rows: 3, points: [], tension: 0.5, activePin: -1 };
+        let meshWarpBound = false;
+
+        function resetMeshWarpGrid() {
+            const n = parseInt(document.getElementById('meshGridSize').value, 10) || 3;
+            meshWarpState = { cols: n, rows: n, points: [], tension: 0.5, activePin: -1 };
+            for (let r = 0; r < n; r++) {
+                for (let c = 0; c < n; c++) {
+                    meshWarpState.points.push([c / (n - 1), r / (n - 1)]);
+                }
+            }
+            drawMeshWarpCanvas();
+        }
+
+        function drawMeshWarpCanvas() {
+            const c = document.getElementById('meshWarpCanvas');
+            if (!c) return;
+            const ctx = c.getContext('2d');
+            ctx.clearRect(0, 0, c.width, c.height);
+            const layer = engine.getActiveLayer();
+            if (layer && layer.canvas) ctx.drawImage(layer.canvas, 0, 0, c.width, c.height);
+            const { cols, rows, points } = meshWarpState;
+            ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
+            ctx.lineWidth = 1.5;
+            for (let r = 0; r < rows; r++) {
+                ctx.beginPath();
+                for (let col = 0; col < cols; col++) {
+                    const p = points[r * cols + col];
+                    if (col === 0) ctx.moveTo(p[0] * c.width, p[1] * c.height);
+                    else ctx.lineTo(p[0] * c.width, p[1] * c.height);
+                }
+                ctx.stroke();
+            }
+            for (let col = 0; col < cols; col++) {
+                ctx.beginPath();
+                for (let r = 0; r < rows; r++) {
+                    const p = points[r * cols + col];
+                    if (r === 0) ctx.moveTo(p[0] * c.width, p[1] * c.height);
+                    else ctx.lineTo(p[0] * c.width, p[1] * c.height);
+                }
+                ctx.stroke();
+            }
+            points.forEach((p, idx) => {
+                ctx.fillStyle = idx === meshWarpState.activePin ? '#f59e0b' : '#3b82f6';
+                ctx.beginPath();
+                ctx.arc(p[0] * c.width, p[1] * c.height, 5, 0, Math.PI * 2);
+                ctx.fill();
+            });
+        }
+
+        function openMeshWarpModal() {
+            openModal('modalMeshWarp');
+            resetMeshWarpGrid();
+            if (!meshWarpBound) {
+                meshWarpBound = true;
+                const c = document.getElementById('meshWarpCanvas');
+                c.addEventListener('pointerdown', (e) => {
+                    const r = c.getBoundingClientRect();
+                    const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+                    let best = -1, bestD = 0.08;
+                    meshWarpState.points.forEach((p, i) => {
+                        const d = Math.hypot(p[0] - u, p[1] - v);
+                        if (d < bestD) { bestD = d; best = i; }
+                    });
+                    meshWarpState.activePin = best;
+                    drawMeshWarpCanvas();
+                });
+                c.addEventListener('pointermove', (e) => {
+                    if (meshWarpState.activePin < 0) return;
+                    const r = c.getBoundingClientRect();
+                    const u = Math.max(-0.2, Math.min(1.2, (e.clientX - r.left) / r.width));
+                    const v = Math.max(-0.2, Math.min(1.2, (e.clientY - r.top) / r.height));
+                    meshWarpState.points[meshWarpState.activePin] = [u, v];
+                    drawMeshWarpCanvas();
+                });
+                window.addEventListener('pointerup', () => {
+                    if (meshWarpState.activePin >= 0) {
+                        meshWarpState.activePin = -1;
+                        drawMeshWarpCanvas();
+                    }
+                });
+            }
+        }
+
+        function confirmMeshWarp() {
+            engine.applyMeshWarp({
+                cols: meshWarpState.cols,
+                rows: meshWarpState.rows,
+                points: meshWarpState.points.map(p => [p[0], p[1]]),
+                tension: meshWarpState.tension
+            });
+            closeModal('modalMeshWarp');
+        }
+
+        let gifPlayTimer = null;
+
+        function stopGifPlayback() {
+            if (gifPlayTimer) {
+                clearTimeout(gifPlayTimer);
+                gifPlayTimer = null;
+            }
+            const btn = document.getElementById('gifPlayBtn');
+            if (btn) btn.textContent = '▶ Play';
+        }
+
+        function closeGifFramesModal() {
+            stopGifPlayback();
+            closeModal('modalGifFrames');
+        }
+
+        function toggleGifPlayback() {
+            if (gifPlayTimer) { stopGifPlayback(); return; }
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.gif || layer.gif.frames.length < 2) return;
+            const btn = document.getElementById('gifPlayBtn');
+            if (btn) btn.textContent = '⏸ Pause';
+            const step = () => {
+                const l = engine.getActiveLayer();
+                if (!l || !l.gif || l.gif.frames.length < 2) { stopGifPlayback(); return; }
+                const next = (l.gif.activeFrame + 1) % l.gif.frames.length;
+                engine.selectGifFrame(l, next);
+                renderGifFrameList();
+                gifPlayTimer = setTimeout(step, l.gif.frames[next].delayMs || 100);
+            };
+            gifPlayTimer = setTimeout(step, layer.gif.frames[layer.gif.activeFrame]?.delayMs || 100);
+        }
+
+        function gifDuplicateActiveFrame() {
+            const layer = engine.getActiveLayer();
+            if (!layer) return;
+            if (!layer.gif) engine.initGifLayer(layer);
+            engine.duplicateGifFrame(layer, layer.gif.activeFrame);
+            renderGifFrameList();
+        }
+
+        function renderGifFrameList() {
+            const list = document.getElementById('gifFrameList');
+            const layer = engine.getActiveLayer();
+            if (!list || !layer) return;
+            if (!layer.gif) engine.initGifLayer(layer);
+            list.innerHTML = '';
+            layer.gif.frames.forEach((frame, idx) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex; align-items:center; gap:8px; padding:6px; border-radius:4px; cursor:pointer;' +
+                    (idx === layer.gif.activeFrame ? 'background:rgba(59,130,246,0.22); border:1px solid #3b82f6;' : 'border:1px solid transparent;');
+                row.innerHTML = `
+                    <span style="min-width:64px; font-weight:600; font-size:12px;">Frame ${idx + 1}</span>
+                    <label style="font-size:11px; display:flex; align-items:center; gap:4px;">Delay:
+                        <input type="number" min="10" max="10000" step="10" value="${frame.delayMs}" style="width:62px;" class="option-input"> ms
+                    </label>
+                    <button class="btn btn-secondary" style="padding:2px 6px; font-size:11px;">↑</button>
+                    <button class="btn btn-secondary" style="padding:2px 6px; font-size:11px;">↓</button>
+                    <button class="btn btn-secondary" style="padding:2px 6px; font-size:11px;">✕</button>
+                `;
+                row.onclick = (e) => {
+                    if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON') return;
+                    engine.selectGifFrame(layer, idx);
+                    renderGifFrameList();
+                };
+                const input = row.querySelector('input');
+                input.onchange = () => engine.setGifFrameDelay(layer, idx, parseInt(input.value, 10) || 100);
+                const btns = row.querySelectorAll('button');
+                btns[0].onclick = () => { if (idx > 0) { engine.reorderGifFrame(layer, idx, idx - 1); renderGifFrameList(); } };
+                btns[1].onclick = () => { if (idx < layer.gif.frames.length - 1) { engine.reorderGifFrame(layer, idx, idx + 1); renderGifFrameList(); } };
+                btns[2].onclick = () => { if (engine.deleteGifFrame(layer, idx)) renderGifFrameList(); };
+                list.appendChild(row);
+            });
+        }
+
+        function openGifFramesModal() {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.ctx) { engine.notifyStatus('Select a pixel layer first.'); return; }
+            if (!layer.gif) engine.initGifLayer(layer);
+            renderGifFrameList();
+            openModal('modalGifFrames');
+        }
+
+        async function handleExportGif() {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.ctx) { engine.notifyStatus('Select a pixel layer first.'); return; }
+            if (!layer.gif) engine.initGifLayer(layer);
+            engine.selectGifFrame(layer, layer.gif.activeFrame);
+            const tab = DocumentTabs.active;
+            const baseName = tab ? tab.title.replace(/\.[^.]+$/, '') : 'Compositor_Animation';
+            if (window.compositorRust && window.compositorRust.exportGif) {
+                const res = await window.compositorRust.exportGif({
+                    width: layer.width,
+                    height: layer.height,
+                    loopCount: layer.gif.loopCount || 0,
+                    frames: layer.gif.frames,
+                    defaultPath: baseName + '.gif'
+                });
+                if (res && res.success) engine.notifyStatus('Exported Animated GIF.');
+                else if (res && !res.canceled) engine.notifyStatus(`Couldn't export GIF: ${res.error}`);
+                return;
+            }
+            engine.notifyStatus('Animated GIF export requires the native Tauri v2 desktop app.');
+        }
+
         function confirmCameraRaw() {
             const settings = {
                 temperature: parseFloat(document.getElementById('crTempVal').value) || 0,
@@ -1780,6 +2283,7 @@
                 case 'export-png': handleExportPNG(); break;
                 case 'export-jpeg': handleExportJPEG(); break;
                 case 'export-webp': handleExportWebP(); break;
+                case 'export-gif': handleExportGif(); break;
                 case 'export-tiff': handleExportTIFF(); break;
                 case 'close-tab': DocumentTabs.close(); break;
                 case 'command-palette': CommandPalette.toggle(); break;
@@ -1816,6 +2320,7 @@
                 case 'add-layer-mask': engine.addMaskToLayer(engine.getActiveLayer()); break;
                 case 'layer-effects': openLayerEffectsModal(); break;
                 case 'layer-fill-opacity': openModal('modalFillOpacity'); break;
+                case 'layer-gif-frames': openGifFramesModal(); break;
                 case 'flip-layer-h': engine.flipLayer(true); break;
                 case 'flip-layer-v': engine.flipLayer(false); break;
                 case 'canvas-size': openSizeModal('modalCanvasSize'); break;
@@ -1852,6 +2357,10 @@
                 case 'filter-pixelate': openModal('modalPixelate'); break;
                 case 'filter-rgb-split': openModal('modalRgbSplit'); break;
                 case 'filter-retro-print': openModal('modalRetroPrint'); break;
+                case 'filter-lens-effects': openModal('modalLensEffects'); break;
+                case 'filter-volumetric-light': openVolumetricLightModal(); break;
+                case 'filter-liquify': openLiquifyModal(); break;
+                case 'filter-mesh-warp': openMeshWarpModal(); break;
                 case 'zoom-fit': engine.fitToScreen(); break;
                 case 'zoom-100': engine.zoomTo(1.0); break;
                 case 'zoom-in': engine.zoomIn(); break;
