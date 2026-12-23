@@ -562,3 +562,258 @@ fn test_16bit_rgba16_png_tiff_and_gradient_precision() {
     assert_eq!(dithered.len(), (w * h * 4) as usize);
     assert_eq!(dithered[3], 255);
 }
+
+#[test]
+fn test_psd_artboards_and_group_hierarchy() {
+    use compositor_format::{decode_psd_layers, parse_artboard_block, read_psd, PsdBounds};
+
+    fn build_artb_block(left: f64, top: f64, right: f64, bottom: f64) -> Vec<u8> {
+        let mut d = Vec::new();
+        let push_key = |buf: &mut Vec<u8>, k: &str| {
+            let len: u32 = if k.len() == 4 { 0 } else { k.len() as u32 };
+            buf.extend_from_slice(&len.to_be_bytes());
+            buf.extend_from_slice(k.as_bytes());
+        };
+        d.extend_from_slice(&16u32.to_be_bytes()); // descriptor version 16
+        d.extend_from_slice(&0u32.to_be_bytes()); // empty unicode class name
+        push_key(&mut d, "null");
+        d.extend_from_slice(&1u32.to_be_bytes()); // 1 item
+        push_key(&mut d, "artboardRect");
+        d.extend_from_slice(b"Objc");
+        d.extend_from_slice(&0u32.to_be_bytes()); // empty unicode class name
+        push_key(&mut d, "classFloatRect");
+        d.extend_from_slice(&4u32.to_be_bytes());
+        for (name, val) in [
+            ("Top ", top),
+            ("Left", left),
+            ("Btom", bottom),
+            ("Rght", right),
+        ] {
+            push_key(&mut d, name);
+            d.extend_from_slice(b"doub");
+            d.extend_from_slice(&val.to_be_bytes());
+        }
+        d
+    }
+
+    assert_eq!(
+        parse_artboard_block(&build_artb_block(120.0, 0.0, 180.0, 50.0)),
+        Some(PsdBounds {
+            x: 120,
+            y: 0,
+            width: 60,
+            height: 50,
+        })
+    );
+
+    // Helper to build a PSD layer record + channel data with optional lsct/artb extra blocks.
+    struct LayerSpec<'a> {
+        name: &'a str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        rgb: [u8; 3],
+        lsct: Option<u32>,
+        artb: Option<Vec<u8>>,
+    }
+
+    let specs = [
+        // Bottom-to-top PSD order matching PSDArtboardTests.swift:
+        // Loose layer outside artboards, then Phone artboard (divider=3, Red, header=1),
+        // then Tablet artboard (divider=3, Blue, header=1).
+        LayerSpec {
+            name: "Loose",
+            x: 0,
+            y: 90,
+            w: 2,
+            h: 2,
+            rgb: [0, 255, 0],
+            lsct: None,
+            artb: None,
+        },
+        LayerSpec {
+            name: "</Layer group>",
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            rgb: [0, 0, 0],
+            lsct: Some(3),
+            artb: None,
+        },
+        LayerSpec {
+            name: "Red",
+            x: 10,
+            y: 20,
+            w: 2,
+            h: 2,
+            rgb: [255, 0, 0],
+            lsct: None,
+            artb: None,
+        },
+        LayerSpec {
+            name: "Phone",
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            rgb: [0, 0, 0],
+            lsct: Some(1),
+            artb: Some(build_artb_block(0.0, 0.0, 80.0, 60.0)),
+        },
+        LayerSpec {
+            name: "</Layer group>",
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            rgb: [0, 0, 0],
+            lsct: Some(3),
+            artb: None,
+        },
+        LayerSpec {
+            name: "Blue",
+            x: 130,
+            y: 10,
+            w: 2,
+            h: 2,
+            rgb: [0, 0, 255],
+            lsct: None,
+            artb: None,
+        },
+        LayerSpec {
+            name: "Tablet",
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            rgb: [0, 0, 0],
+            lsct: Some(1),
+            artb: Some(build_artb_block(120.0, 0.0, 180.0, 50.0)),
+        },
+    ];
+
+    let mut records = Vec::new();
+    let mut chans_data = Vec::new();
+    for s in &specs {
+        let px_count = (s.w * s.h) as usize;
+        let chan_len = (2 + px_count) as u32;
+        records.extend_from_slice(&s.y.to_be_bytes());
+        records.extend_from_slice(&s.x.to_be_bytes());
+        records.extend_from_slice(&(s.y + s.h as i32).to_be_bytes());
+        records.extend_from_slice(&(s.x + s.w as i32).to_be_bytes());
+        records.extend_from_slice(&4u16.to_be_bytes());
+        for cid in [0i16, 1, 2, -1] {
+            records.extend_from_slice(&cid.to_be_bytes());
+            records.extend_from_slice(&chan_len.to_be_bytes());
+        }
+        records.extend_from_slice(b"8BIMnorm");
+        records.extend_from_slice(&[255, 0, 0, 0]);
+
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&0u32.to_be_bytes()); // mask
+        extra.extend_from_slice(&0u32.to_be_bytes()); // blend ranges
+        let nb = s.name.as_bytes();
+        extra.push(nb.len() as u8);
+        extra.extend_from_slice(nb);
+        let pad4 = (4 - ((1 + nb.len()) % 4)) % 4;
+        extra.extend(std::iter::repeat_n(0u8, pad4));
+        if let Some(div) = s.lsct {
+            extra.extend_from_slice(b"8BIMlsct");
+            extra.extend_from_slice(&4u32.to_be_bytes());
+            extra.extend_from_slice(&div.to_be_bytes());
+        }
+        if let Some(ref ab) = s.artb {
+            extra.extend_from_slice(b"8BIMartb");
+            extra.extend_from_slice(&(ab.len() as u32).to_be_bytes());
+            extra.extend_from_slice(ab);
+            if !ab.len().is_multiple_of(2) {
+                extra.push(0);
+            }
+        }
+        records.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+        records.extend_from_slice(&extra);
+
+        for val in [s.rgb[0], s.rgb[1], s.rgb[2], 255u8] {
+            chans_data.extend_from_slice(&0u16.to_be_bytes());
+            chans_data.extend(std::iter::repeat_n(val, px_count));
+        }
+    }
+
+    let mut layer_info = Vec::new();
+    layer_info.extend_from_slice(&(specs.len() as i16).to_be_bytes());
+    layer_info.extend_from_slice(&records);
+    layer_info.extend_from_slice(&chans_data);
+    if !layer_info.len().is_multiple_of(2) {
+        layer_info.push(0);
+    }
+    let mut section = Vec::new();
+    section.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
+    section.extend_from_slice(&layer_info);
+
+    let mut psd = Vec::new();
+    psd.extend_from_slice(b"8BPS");
+    psd.extend_from_slice(&1u16.to_be_bytes());
+    psd.extend_from_slice(&[0u8; 6]);
+    psd.extend_from_slice(&3u16.to_be_bytes());
+    psd.extend_from_slice(&100u32.to_be_bytes());
+    psd.extend_from_slice(&200u32.to_be_bytes());
+    psd.extend_from_slice(&8u16.to_be_bytes());
+    psd.extend_from_slice(&3u16.to_be_bytes());
+    psd.extend_from_slice(&0u32.to_be_bytes());
+    psd.extend_from_slice(&0u32.to_be_bytes());
+    psd.extend_from_slice(&(section.len() as u32).to_be_bytes());
+    psd.extend_from_slice(&section);
+
+    let doc = read_psd(&psd).expect("read artboard PSD");
+    let boards = doc.artboards().expect("must detect artboards");
+    let names: Vec<&str> = boards.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, vec!["Phone", "Tablet"]);
+    assert_eq!(
+        boards[0].bounds,
+        PsdBounds {
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 60
+        }
+    );
+    assert_eq!(
+        boards[1].bounds,
+        PsdBounds {
+            x: 120,
+            y: 0,
+            width: 60,
+            height: 50
+        }
+    );
+
+    let decoded = decode_psd_layers(&psd).expect("decode artboard PSD layers");
+    assert_eq!(decoded.artboards.len(), 2);
+    // Phone contains only "Red" at (10, 20) relative to (0, 0)
+    assert_eq!(decoded.artboards[0].layer_indices.len(), 1);
+    let red = &decoded.layers[decoded.artboards[0].layer_indices[0]];
+    assert_eq!(red.meta.name, "Red");
+    assert_eq!(
+        (
+            red.meta.bounds.x - decoded.artboards[0].bounds.x,
+            red.meta.bounds.y - decoded.artboards[0].bounds.y
+        ),
+        (10, 20)
+    );
+    assert_eq!(&red.rgba[0..4], &[255, 0, 0, 255]);
+
+    // Tablet contains only "Blue" translated from (130, 10) -> (10, 10) relative to (120, 0)
+    assert_eq!(decoded.artboards[1].layer_indices.len(), 1);
+    let blue = &decoded.layers[decoded.artboards[1].layer_indices[0]];
+    assert_eq!(blue.meta.name, "Blue");
+    assert_eq!(
+        (
+            blue.meta.bounds.x - decoded.artboards[1].bounds.x,
+            blue.meta.bounds.y - decoded.artboards[1].bounds.y
+        ),
+        (10, 10)
+    );
+    assert_eq!(&blue.rgba[0..4], &[0, 0, 255, 255]);
+}

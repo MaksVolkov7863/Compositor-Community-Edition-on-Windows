@@ -1488,6 +1488,7 @@
     <script src="ui/command-palette-ui.js"></script>
     <script src="ui/document-tabs.js"></script>
     <script src="ui/font-menu-faces.js"></script>
+    <script src="psd-reader.js"></script>
     <script>
         // Initialize Engine
         const mainCanvas = document.getElementById('mainCanvas');
@@ -3466,35 +3467,50 @@
                 } else if ((extensionOf(filePath) === 'psd' || extensionOf(filePath) === 'psb') &&
                            window.compositorRust && window.compositorRust.decodePsdLayers) {
                     const psd = await window.compositorRust.decodePsdLayers(filePath);
-                    if (psd && psd.success && psd.layers && psd.layers.length > 0) {
-                        DocumentTabs.open(baseName(filePath), null, () => {
-                            engine.newCanvas(psd.width, psd.height, 'transparent');
-                            engine.resolution = psd.resolution || 72;
-                            engine.layers = [];
-                            for (const l of psd.layers) {
-                                const w = Math.max(1, l.width || psd.width);
-                                const h = Math.max(1, l.height || psd.height);
-                                const layer = engine.createLayer(l.name || 'Layer', w, h);
-                                layer.x = l.x || 0;
-                                layer.y = l.y || 0;
-                                layer.opacity = l.opacity !== undefined ? l.opacity : 1.0;
-                                layer.visible = l.visible !== false;
-                                layer.blendMode = l.blendMode || 'Normal';
-                                if (l.rgba && l.rgba.length === w * h * 4) {
-                                    const imgData = layer.ctx.createImageData(w, h);
-                                    imgData.data.set(l.rgba);
-                                    layer.ctx.putImageData(imgData, 0, 0);
-                                }
-                                engine.layers.push(layer);
+                    const populatePsdDoc = (docWidth, docHeight, docRes, layersList, label) => {
+                        engine.newCanvas(docWidth, docHeight, 'transparent');
+                        engine.resolution = docRes || 72;
+                        engine.layers = [];
+                        for (const l of layersList) {
+                            if (l.isGroup || l.sectionDivider === 3) continue;
+                            const w = Math.max(1, l.width || docWidth);
+                            const h = Math.max(1, l.height || docHeight);
+                            const layer = engine.createLayer(l.name || 'Layer', w, h);
+                            layer.x = l.x || 0;
+                            layer.y = l.y || 0;
+                            layer.opacity = l.opacity !== undefined ? l.opacity : 1.0;
+                            layer.visible = l.visible !== false;
+                            layer.blendMode = l.blendMode || 'Normal';
+                            if (l.rgba && l.rgba.length === w * h * 4) {
+                                const imgData = layer.ctx.createImageData(w, h);
+                                imgData.data.set(l.rgba);
+                                layer.ctx.putImageData(imgData, 0, 0);
                             }
-                            if (engine.layers.length > 0) engine.activeLayerId = engine.layers[engine.layers.length - 1].id;
-                            engine.history = [];
-                            engine.historyIndex = -1;
-                            engine.recordHistory('Open PSD');
-                            engine.fitToScreen();
-                            engine.render();
-                            engine.notifyUI();
-                        });
+                            engine.layers.push(layer);
+                        }
+                        if (engine.layers.length > 0) engine.activeLayerId = engine.layers[engine.layers.length - 1].id;
+                        engine.history = [];
+                        engine.historyIndex = -1;
+                        engine.recordHistory(label);
+                        engine.fitToScreen();
+                        engine.render();
+                        engine.notifyUI();
+                    };
+                    if (psd && psd.success && psd.layers && psd.layers.length > 0) {
+                        const artboardDocs = typeof PSDReader !== 'undefined'
+                            ? PSDReader.splitArtboardDocuments(psd)
+                            : null;
+                        if (artboardDocs && artboardDocs.length > 0) {
+                            for (const board of artboardDocs) {
+                                DocumentTabs.open(board.title, null, () => {
+                                    populatePsdDoc(board.width, board.height, board.resolution, board.layers, `Open PSD Artboard: ${board.title}`);
+                                });
+                            }
+                        } else {
+                            DocumentTabs.open(baseName(filePath), null, () => {
+                                populatePsdDoc(psd.width, psd.height, psd.resolution, psd.layers, 'Open PSD');
+                            });
+                        }
                     } else {
                         const image = await decodeImageFile(filePath);
                         DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));

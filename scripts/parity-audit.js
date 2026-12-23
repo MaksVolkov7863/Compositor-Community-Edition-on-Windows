@@ -129,7 +129,7 @@ const SUITE_MAPPINGS = {
     'PDFImportTests': { status: 'missing', desc: 'Native PDF rasterization import (not implemented)' },
     'PSBImportTests': { status: 'rust+js', js: 'windows/tests/psb-import.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSB Large Document parsing' },
     'PSDAdjustmentTests': { status: 'js', js: 'windows/tests/psd-adjustment.test.js', desc: 'PSD adjustment layer records' },
-    'PSDArtboardTests': { status: 'missing', desc: 'PSD artboard bounds import (not implemented)' },
+    'PSDArtboardTests': { status: 'rust+js', js: 'windows/tests/psd-artboards.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSD artb/lsct artboard parsing and multi-tab artboard import' },
     'PSDEffectsTests': { status: 'partial', js: 'windows/tests/psd-roundtrip.test.js', desc: 'PSD layer metadata parsed; full PSD FX lfx2 block import partial' },
     'PSDExportTests': { status: 'rust+js', js: 'windows/tests/p2-psd-export-16bit.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Multi-layer Adobe PSD v1 (8BPS) export with RLE, masks, Unicode names' },
     'PSDFixture': { status: 'helper', desc: 'PSD test fixture helper' },

@@ -2692,16 +2692,37 @@ fn psd_decode_layers_raw(file_path: String) -> Result<tauri::ipc::Response, Stri
                     "blendMode": l.meta.blend_mode,
                     "visible": l.meta.is_visible,
                     "clipping": l.meta.clipping,
+                    "isGroup": l.meta.is_group,
+                    "sectionDivider": l.meta.section_divider,
+                    "parentGroupIndex": l.meta.parent_group_index,
+                    "artboardRect": l.meta.artboard_rect,
                     "byteLen": byte_len
                 }));
             }
+            let artboards_meta: Vec<serde_json::Value> = decoded
+                .artboards
+                .iter()
+                .map(|b| {
+                    serde_json::json!({
+                        "name": b.name,
+                        "bounds": {
+                            "x": b.bounds.x,
+                            "y": b.bounds.y,
+                            "width": b.bounds.width,
+                            "height": b.bounds.height
+                        },
+                        "layerIndices": b.layer_indices
+                    })
+                })
+                .collect();
             pack_binary_response(
                 &serde_json::json!({
                     "success": true,
                     "width": decoded.doc.width,
                     "height": decoded.doc.height,
                     "resolution": decoded.doc.resolution,
-                    "layers": layers_meta
+                    "layers": layers_meta,
+                    "artboards": artboards_meta
                 }),
                 &payload,
             )

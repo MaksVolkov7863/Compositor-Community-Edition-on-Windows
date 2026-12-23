@@ -44,6 +44,21 @@ pub struct PsdLayer {
     pub is_visible: bool,
     pub clipping: bool,
     pub adjustment: Option<PsdAdjustment>,
+    #[serde(default)]
+    pub artboard_rect: Option<PsdBounds>,
+    #[serde(default)]
+    pub section_divider: Option<u32>,
+    #[serde(default)]
+    pub parent_group_index: Option<usize>,
+    #[serde(default)]
+    pub is_group: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PsdArtboard {
+    pub name: String,
+    pub bounds: PsdBounds,
+    pub layer_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,6 +73,8 @@ pub struct PsdDocument {
     pub resolution: u16,
     pub layers: Vec<PsdLayer>,
     pub image_data_offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icc_profile: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +215,258 @@ fn parse_hue_adj(buf: &[u8]) -> Option<PsdAdjustment> {
     })
 }
 
+fn parse_luni_name(buf: &[u8]) -> Option<String> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let count = read_u32_be(buf, 0).ok()? as usize;
+    let byte_len = count.checked_mul(2)?;
+    if 4 + byte_len > buf.len() {
+        return None;
+    }
+    let units: Vec<u16> = buf[4..4 + byte_len]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
+        .collect();
+    let s = String::from_utf16_lossy(&units);
+    let trimmed = s.trim_end_matches('\0');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn read_desc_unicode_string(buf: &[u8], off: &mut usize) -> Option<String> {
+    let count = read_u32_be(buf, *off).ok()? as usize;
+    *off = off.checked_add(4)?;
+    let byte_len = count.checked_mul(2)?;
+    let slice = buf.get(*off..off.checked_add(byte_len)?)?;
+    *off += byte_len;
+    let units: Vec<u16> = slice
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
+        .collect();
+    Some(
+        String::from_utf16_lossy(&units)
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+fn read_desc_key(buf: &[u8], off: &mut usize) -> Option<String> {
+    let raw_len = read_u32_be(buf, *off).ok()? as usize;
+    *off = off.checked_add(4)?;
+    let len = if raw_len == 0 { 4 } else { raw_len };
+    let slice = buf.get(*off..off.checked_add(len)?)?;
+    *off += len;
+    Some(String::from_utf8_lossy(slice).to_string())
+}
+
+fn read_f64_be(buf: &[u8], off: &mut usize) -> Option<f64> {
+    let slice: [u8; 8] = buf.get(*off..off.checked_add(8)?)?.try_into().ok()?;
+    *off += 8;
+    Some(f64::from_be_bytes(slice))
+}
+
+fn skip_desc_value(buf: &[u8], off: &mut usize, os_type: &[u8]) -> Option<()> {
+    match os_type {
+        b"Objc" | b"GlbO" => {
+            let _ = read_desc_unicode_string(buf, off)?;
+            let _ = read_desc_key(buf, off)?;
+            let count = read_u32_be(buf, *off).ok()? as usize;
+            *off = off.checked_add(4)?;
+            for _ in 0..count {
+                let _ = read_desc_key(buf, off)?;
+                let t = buf.get(*off..off.checked_add(4)?)?;
+                *off += 4;
+                skip_desc_value(buf, off, t)?;
+            }
+            Some(())
+        }
+        b"VlLs" => {
+            let count = read_u32_be(buf, *off).ok()? as usize;
+            *off = off.checked_add(4)?;
+            for _ in 0..count {
+                let t = buf.get(*off..off.checked_add(4)?)?;
+                *off += 4;
+                skip_desc_value(buf, off, t)?;
+            }
+            Some(())
+        }
+        b"doub" => {
+            *off = off.checked_add(8)?;
+            (buf.len() >= *off).then_some(())
+        }
+        b"UntF" => {
+            *off = off.checked_add(12)?;
+            (buf.len() >= *off).then_some(())
+        }
+        b"TEXT" => {
+            let _ = read_desc_unicode_string(buf, off)?;
+            Some(())
+        }
+        b"enum" => {
+            let _ = read_desc_key(buf, off)?;
+            let _ = read_desc_key(buf, off)?;
+            Some(())
+        }
+        b"long" | b"comp" => {
+            *off = off.checked_add(4)?;
+            (buf.len() >= *off).then_some(())
+        }
+        b"bool" => {
+            *off = off.checked_add(1)?;
+            (buf.len() >= *off).then_some(())
+        }
+        b"tdta" => {
+            let len = read_u32_be(buf, *off).ok()? as usize;
+            *off = off.checked_add(4)?.checked_add(len)?;
+            (buf.len() >= *off).then_some(())
+        }
+        _ => None,
+    }
+}
+
+fn parse_float_rect_descriptor(buf: &[u8], off: &mut usize) -> Option<PsdBounds> {
+    let _ = read_desc_unicode_string(buf, off)?;
+    let _ = read_desc_key(buf, off)?;
+    let count = read_u32_be(buf, *off).ok()? as usize;
+    *off = off.checked_add(4)?;
+    let (mut top, mut left, mut bottom, mut right) = (None, None, None, None);
+    for _ in 0..count {
+        let key = read_desc_key(buf, off)?;
+        let os_type = buf.get(*off..off.checked_add(4)?)?;
+        *off += 4;
+        if os_type == b"doub" {
+            let val = read_f64_be(buf, off)?;
+            match key.as_str() {
+                "Top " => top = Some(val),
+                "Left" => left = Some(val),
+                "Btom" => bottom = Some(val),
+                "Rght" => right = Some(val),
+                _ => {}
+            }
+        } else {
+            skip_desc_value(buf, off, os_type)?;
+        }
+    }
+    let (t, l, b, r) = (top?, left?, bottom?, right?);
+    let x = l.round() as i32;
+    let y = t.round() as i32;
+    let width = (r - l).round().max(0.0) as u32;
+    let height = (b - t).round().max(0.0) as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(PsdBounds {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Parses a Photoshop `artb` / `artd` versioned descriptor block into an artboard rectangle.
+pub fn parse_artboard_block(buf: &[u8]) -> Option<PsdBounds> {
+    if buf.len() < 16 {
+        return None;
+    }
+    let version = read_u32_be(buf, 0).ok()?;
+    if version != 16 {
+        return None;
+    }
+    let mut off = 4usize;
+    let _ = read_desc_unicode_string(buf, &mut off)?;
+    let _ = read_desc_key(buf, &mut off)?;
+    let item_count = read_u32_be(buf, off).ok()? as usize;
+    off = off.checked_add(4)?;
+    for _ in 0..item_count {
+        let key = read_desc_key(buf, &mut off)?;
+        let os_type = buf.get(off..off.checked_add(4)?)?;
+        off += 4;
+        if key == "artboardRect" && (os_type == b"Objc" || os_type == b"GlbO") {
+            return parse_float_rect_descriptor(buf, &mut off);
+        }
+        skip_desc_value(buf, &mut off, os_type)?;
+    }
+    None
+}
+
+fn is_psb_8byte_ali_key(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"LMsk"
+            | b"Lr16"
+            | b"Lr32"
+            | b"Layr"
+            | b"Mt16"
+            | b"Mt32"
+            | b"Mtrn"
+            | b"Alph"
+            | b"FMsk"
+            | b"lnk2"
+            | b"FEid"
+            | b"FXid"
+            | b"PxSD"
+    )
+}
+
+impl PsdDocument {
+    /// Returns the artboards defined in this PSD (in file order, bottom-to-top),
+    /// or `None` when the file has no artboards.
+    pub fn artboards(&self) -> Option<Vec<PsdArtboard>> {
+        let mut board_indices: Vec<usize> = Vec::new();
+        for (idx, layer) in self.layers.iter().enumerate() {
+            if layer.artboard_rect.is_some() {
+                board_indices.push(idx);
+            }
+        }
+        if board_indices.is_empty() {
+            return None;
+        }
+
+        let mut boards: Vec<PsdArtboard> = board_indices
+            .iter()
+            .map(|&idx| PsdArtboard {
+                name: self.layers[idx].name.clone(),
+                bounds: self.layers[idx].artboard_rect.clone().unwrap(),
+                layer_indices: Vec::new(),
+            })
+            .collect();
+
+        for (idx, layer) in self.layers.iter().enumerate() {
+            // Skip group headers and bounding section dividers; keep real content layers.
+            if layer.is_group || layer.section_divider == Some(3) || layer.artboard_rect.is_some() {
+                continue;
+            }
+            // Walk ancestor chain to see if this layer sits inside an artboard group.
+            let mut cur = layer.parent_group_index;
+            let mut hops = 0;
+            while let Some(parent_idx) = cur {
+                if hops > 64 {
+                    break;
+                }
+                hops += 1;
+                if let Some(pos) = board_indices.iter().position(|&b| b == parent_idx) {
+                    boards[pos].layer_indices.push(idx);
+                    break;
+                }
+                cur = self
+                    .layers
+                    .get(parent_idx)
+                    .and_then(|p| p.parent_group_index);
+            }
+        }
+
+        Some(boards)
+    }
+}
+
 /// Parses an 8BPS Photoshop document (PSD v1 or PSB v2), matching `PSDReader.read` in JS.
 pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
     if buf.len() < 26 {
@@ -230,6 +499,7 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
 
     // Image Resources Section
     let mut resolution = 72u16;
+    let mut icc_profile: Option<Vec<u8>> = None;
     if offset + 4 <= buf.len() {
         let res_len = read_u32_be(buf, offset)? as usize;
         offset += 4;
@@ -252,6 +522,8 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
             offset += 4;
             if res_id == 0x03ED && data_size >= 4 && offset + 2 <= res_end {
                 resolution = read_u16_be(buf, offset)?;
+            } else if res_id == 0x040F && data_size > 0 && offset + data_size <= res_end {
+                icc_profile = Some(buf[offset..offset + data_size].to_vec());
             }
             offset = offset.saturating_add(data_size);
             if !data_size.is_multiple_of(2) {
@@ -340,15 +612,29 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                         }
                     }
 
-                    // Additional layer info (adjustments)
+                    // Additional layer info (adjustments, Unicode names, group dividers, artboards)
                     let mut adjustment = None;
+                    let mut artboard_rect = None;
+                    let mut section_divider = None;
                     while offset + 12 <= extra_end {
-                        if &buf[offset..offset + 4] != b"8BIM" {
+                        let sig = &buf[offset..offset + 4];
+                        if sig != b"8BIM" && sig != b"8B64" {
                             break;
                         }
                         let adj_key = &buf[offset + 4..offset + 8];
-                        let adj_len = read_u32_be(buf, offset + 8)? as usize;
-                        offset += 12;
+                        let use_u64 = is_psb && is_psb_8byte_ali_key(adj_key);
+                        let adj_len = if use_u64 {
+                            if offset + 16 > extra_end {
+                                break;
+                            }
+                            let v = read_u64_be(buf, offset + 8)? as usize;
+                            offset += 16;
+                            v
+                        } else {
+                            let v = read_u32_be(buf, offset + 8)? as usize;
+                            offset += 12;
+                            v
+                        };
                         if offset + adj_len > extra_end {
                             break;
                         }
@@ -357,6 +643,16 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                             adjustment = parse_levels_adj(adj_data);
                         } else if adj_key == b"hue2" || adj_key == b"hue " {
                             adjustment = parse_hue_adj(adj_data);
+                        } else if adj_key == b"luni" {
+                            if let Some(u) = parse_luni_name(adj_data) {
+                                name = u;
+                            }
+                        } else if adj_key == b"lsct" || adj_key == b"lsdk" {
+                            if adj_data.len() >= 4 {
+                                section_divider = read_u32_be(adj_data, 0).ok();
+                            }
+                        } else if adj_key == b"artb" || adj_key == b"artd" {
+                            artboard_rect = parse_artboard_block(adj_data);
                         }
                         offset += adj_len;
                         if !adj_len.is_multiple_of(2) && offset < extra_end {
@@ -372,6 +668,7 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                         width: right.saturating_sub(left).max(0) as u32,
                         height: bottom.saturating_sub(top).max(0) as u32,
                     };
+                    let is_group = matches!(section_divider, Some(1) | Some(2));
 
                     layers.push(PsdLayer {
                         name,
@@ -382,11 +679,34 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                         is_visible,
                         clipping,
                         adjustment,
+                        artboard_rect,
+                        section_divider,
+                        parent_group_index: None,
+                        is_group,
                     });
                 }
             }
         }
         offset = section_end;
+    }
+
+    // Resolve group parent hierarchy (PSD stores layers bottom-to-top: divider=3 closes,
+    // header=1/2 opens when traversing top-to-bottom).
+    let mut group_stack: Vec<usize> = Vec::new();
+    for idx in (0..layers.len()).rev() {
+        match layers[idx].section_divider {
+            Some(1) | Some(2) => {
+                layers[idx].parent_group_index = group_stack.last().copied();
+                group_stack.push(idx);
+            }
+            Some(3) => {
+                layers[idx].parent_group_index = group_stack.last().copied();
+                group_stack.pop();
+            }
+            _ => {
+                layers[idx].parent_group_index = group_stack.last().copied();
+            }
+        }
     }
 
     Ok(PsdDocument {
@@ -400,6 +720,7 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
         resolution,
         layers,
         image_data_offset: offset,
+        icc_profile,
     })
 }
 
@@ -550,6 +871,7 @@ pub struct DecodedPsdLayer {
 pub struct DecodedPsdDocument {
     pub doc: PsdDocument,
     pub layers: Vec<DecodedPsdLayer>,
+    pub artboards: Vec<PsdArtboard>,
 }
 
 /// Decodes a single PSD/PSB channel payload (Raw compression=0 or PackBits RLE compression=1).
@@ -664,9 +986,11 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
 
     let len_size = if doc.is_psb { 8 } else { 4 };
     if offset + len_size * 2 > buf.len() {
+        let artboards = doc.artboards().unwrap_or_default();
         return Ok(DecodedPsdDocument {
             doc,
             layers: Vec::new(),
+            artboards,
         });
     }
     let section_len = if doc.is_psb {
@@ -685,9 +1009,11 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
     offset += len_size;
 
     if layer_info_len == 0 || offset + 2 > section_end {
+        let artboards = doc.artboards().unwrap_or_default();
         return Ok(DecodedPsdDocument {
             doc,
             layers: Vec::new(),
+            artboards,
         });
     }
 
@@ -786,9 +1112,11 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
         });
     }
 
+    let artboards = doc.artboards().unwrap_or_default();
     Ok(DecodedPsdDocument {
         doc,
         layers: decoded_layers,
+        artboards,
     })
 }
 

@@ -233,11 +233,13 @@ class PSDReader {
                             }
                         }
 
-                        // Check for Adjustment Layer records ('8BIM') in remaining extra data
+                        // Check for Additional Layer Info records ('8BIM'/'8B64') in remaining extra data
                         let adjustment = null;
+                        let artboardRect = null;
+                        let sectionDivider = null;
                         while (offset + 12 <= extraEnd && offset + 12 <= buffer.length) {
                             const adjSig = buffer.toString('utf8', offset, offset + 4);
-                            if (adjSig === '8BIM') {
+                            if (adjSig === '8BIM' || adjSig === '8B64') {
                                 const adjKey = buffer.toString('utf8', offset + 4, offset + 8);
                                 const adjLen = buffer.readUInt32BE(offset + 8);
                                 offset += 12;
@@ -246,6 +248,20 @@ class PSDReader {
                                     adjustment = PSDAdjustments.levels(adjData);
                                 } else if (adjKey === 'hue2' || adjKey === 'hue ') {
                                     adjustment = PSDAdjustments.hue(adjData);
+                                } else if (adjKey === 'luni' && adjData.length >= 4) {
+                                    const count = adjData.readUInt32BE(0);
+                                    if (4 + count * 2 <= adjData.length) {
+                                        let s = '';
+                                        for (let ci = 0; ci < count; ci++) {
+                                            const code = adjData.readUInt16BE(4 + ci * 2);
+                                            if (code !== 0) s += String.fromCharCode(code);
+                                        }
+                                        if (s) layerName = s;
+                                    }
+                                } else if ((adjKey === 'lsct' || adjKey === 'lsdk') && adjData.length >= 4) {
+                                    sectionDivider = adjData.readUInt32BE(0);
+                                } else if (adjKey === 'artb' || adjKey === 'artd') {
+                                    artboardRect = PSDReader.parseArtboardBlock(adjData);
                                 }
                                 offset += adjLen;
                                 if (adjLen % 2 !== 0) offset++;
@@ -280,6 +296,10 @@ class PSDReader {
                             isVisible,
                             clipping: clipping === 1,
                             adjustment,
+                            artboardRect,
+                            sectionDivider,
+                            isGroup: sectionDivider === 1 || sectionDivider === 2,
+                            parentGroupIndex: null,
                             croppedToCanvas
                         });
                     }
@@ -288,7 +308,22 @@ class PSDReader {
             offset = layerSectionEnd;
         }
 
-        return {
+        // Resolve parent group hierarchy (PSD layer order is bottom-to-top)
+        const groupStack = [];
+        for (let idx = layers.length - 1; idx >= 0; idx--) {
+            const div = layers[idx].sectionDivider;
+            if (div === 1 || div === 2) {
+                layers[idx].parentGroupIndex = groupStack.length ? groupStack[groupStack.length - 1] : null;
+                groupStack.push(idx);
+            } else if (div === 3) {
+                layers[idx].parentGroupIndex = groupStack.length ? groupStack[groupStack.length - 1] : null;
+                groupStack.pop();
+            } else {
+                layers[idx].parentGroupIndex = groupStack.length ? groupStack[groupStack.length - 1] : null;
+            }
+        }
+
+        const doc = {
             signature,
             version,
             isPSB,
@@ -301,6 +336,144 @@ class PSDReader {
             layers,
             imageDataOffset: offset
         };
+        doc.artboards = PSDReader.artboards(doc);
+        return doc;
+    }
+
+    /**
+     * Parses a Photoshop `artb` / `artd` versioned descriptor block into `{ x, y, width, height }`.
+     */
+    static parseArtboardBlock(buf) {
+        if (!buf || buf.length < 16) return null;
+        const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+        if (b.readUInt32BE(0) !== 16) return null;
+        let off = 4;
+        const readU16Str = () => {
+            if (off + 4 > b.length) return null;
+            const n = b.readUInt32BE(off); off += 4;
+            if (off + n * 2 > b.length) return null;
+            off += n * 2;
+            return true;
+        };
+        const readKey = () => {
+            if (off + 4 > b.length) return null;
+            const rawLen = b.readUInt32BE(off); off += 4;
+            const len = rawLen === 0 ? 4 : rawLen;
+            if (off + len > b.length) return null;
+            const key = b.toString('utf8', off, off + len);
+            off += len;
+            return key;
+        };
+        if (!readU16Str() || readKey() === null || off + 4 > b.length) return null;
+        const itemCount = b.readUInt32BE(off); off += 4;
+        for (let i = 0; i < itemCount; i++) {
+            const key = readKey();
+            if (key === null || off + 4 > b.length) return null;
+            const osType = b.toString('utf8', off, off + 4); off += 4;
+            if (key === 'artboardRect' && (osType === 'Objc' || osType === 'GlbO')) {
+                if (!readU16Str() || readKey() === null || off + 4 > b.length) return null;
+                const count = b.readUInt32BE(off); off += 4;
+                let top = null, left = null, bottom = null, right = null;
+                for (let j = 0; j < count; j++) {
+                    const fk = readKey();
+                    if (fk === null || off + 4 > b.length) return null;
+                    const ft = b.toString('utf8', off, off + 4); off += 4;
+                    if (ft === 'doub' && off + 8 <= b.length) {
+                        const val = b.readDoubleBE(off); off += 8;
+                        if (fk === 'Top ') top = val;
+                        else if (fk === 'Left') left = val;
+                        else if (fk === 'Btom') bottom = val;
+                        else if (fk === 'Rght') right = val;
+                    } else {
+                        return null;
+                    }
+                }
+                if (top === null || left === null || bottom === null || right === null) return null;
+                const w = Math.max(0, Math.round(right - left));
+                const h = Math.max(0, Math.round(bottom - top));
+                if (w === 0 || h === 0) return null;
+                return { x: Math.round(left), y: Math.round(top), width: w, height: h };
+            }
+            // Minimal skipper for common preceding descriptor fields
+            if (osType === 'doub') off += 8;
+            else if (osType === 'long' || osType === 'comp') off += 4;
+            else if (osType === 'bool') off += 1;
+            else if (osType === 'UntF') off += 12;
+            else if (osType === 'TEXT') { if (!readU16Str()) return null; }
+            else if (osType === 'enum') { if (readKey() === null || readKey() === null) return null; }
+            else return null;
+        }
+        return null;
+    }
+
+    /**
+     * Extracts artboards in file order (bottom-to-top), returning `null` if none exist.
+     */
+    static artboards(psdDoc) {
+        const layers = psdDoc?.layers || [];
+        const boardIndices = [];
+        for (let i = 0; i < layers.length; i++) {
+            if (layers[i].artboardRect) boardIndices.push(i);
+        }
+        if (boardIndices.length === 0) return null;
+        const boards = boardIndices.map(idx => ({
+            name: layers[idx].name,
+            bounds: { ...layers[idx].artboardRect },
+            layerIndices: []
+        }));
+        for (let i = 0; i < layers.length; i++) {
+            const l = layers[i];
+            if (l.isGroup || l.sectionDivider === 3 || l.artboardRect) continue;
+            let cur = l.parentGroupIndex;
+            let hops = 0;
+            while (cur !== null && cur !== undefined && hops < 64) {
+                hops++;
+                const pos = boardIndices.indexOf(cur);
+                if (pos !== -1) {
+                    boards[pos].layerIndices.push(i);
+                    break;
+                }
+                cur = layers[cur]?.parentGroupIndex ?? null;
+            }
+        }
+        return boards;
+    }
+
+    /**
+     * Splits a decoded PSD payload (from Rust `decodePsdLayers` or `PSDReader.read`) into
+     * per-artboard tab documents with layer coordinates translated relative to each artboard's origin.
+     * Returns `null` when no artboards exist.
+     */
+    static splitArtboardDocuments(psd) {
+        const boards = Array.isArray(psd?.artboards) && psd.artboards.length > 0
+            ? psd.artboards
+            : PSDReader.artboards(psd);
+        if (!boards || boards.length === 0) return null;
+        return boards.map(board => {
+            const b = board.bounds;
+            const layers = (board.layerIndices || []).map(idx => {
+                const src = psd.layers[idx];
+                const sx = src.x !== undefined ? src.x : (src.bounds?.x || 0);
+                const sy = src.y !== undefined ? src.y : (src.bounds?.y || 0);
+                const sw = src.width !== undefined ? src.width : (src.bounds?.width || 0);
+                const sh = src.height !== undefined ? src.height : (src.bounds?.height || 0);
+                return {
+                    ...src,
+                    x: sx - b.x,
+                    y: sy - b.y,
+                    width: sw,
+                    height: sh,
+                    bounds: { x: sx - b.x, y: sy - b.y, width: sw, height: sh }
+                };
+            });
+            return {
+                title: board.name,
+                width: b.width,
+                height: b.height,
+                resolution: psd.resolution || 72,
+                layers
+            };
+        });
     }
 
     /**
@@ -520,6 +693,12 @@ class PSDFixture {
 
         return Buffer.concat(parts);
     }
+}
+
+if (typeof globalThis !== 'undefined') {
+    globalThis.PSDReader = PSDReader;
+    globalThis.PSDFixture = PSDFixture;
+    globalThis.PSDAdjustments = PSDAdjustments;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
