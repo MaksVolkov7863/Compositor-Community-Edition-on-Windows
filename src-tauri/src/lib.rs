@@ -1,10 +1,13 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use compositor_core::BlendMode;
+use compositor_core::{BlendMode, Point};
 use compositor_format::{decode_image_file, encode_tiff, CompPackage};
 use compositor_render::{
-    apply_dither, apply_gaussian_blur, apply_levels, blend_pixels, CurvesSettings, DitherMethod,
-    DitherPalette,
+    apply_add_noise, apply_bloom_glow, apply_camera_raw, apply_color_overlay, apply_dither,
+    apply_exposure, apply_film_grain, apply_gaussian_blur, apply_gradient_map,
+    apply_hue_saturation, apply_inner_glow, apply_levels, apply_motion_blur, apply_outer_glow,
+    apply_scanlines, apply_sharpen, apply_vignette, blend_pixels, invert, CameraRawSettings,
+    ColorOverlayEffect, CurvesSettings, DistortWarp, DitherMethod, DitherPalette, GlowEffect,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -568,6 +571,246 @@ fn rust_blend_pixels(
     Ok(tauri::ipc::Response::new(dest))
 }
 
+#[tauri::command]
+fn rust_apply_camera_raw(
+    rgba_base64: String,
+    settings: CameraRawSettings,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_camera_raw(&mut pixels, &settings);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_motion_blur(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    angle: f32,
+    distance: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_motion_blur(&mut pixels, width, height, angle, distance);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_add_noise(
+    rgba_base64: String,
+    amount: f32,
+    seed: Option<u64>,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_add_noise(&mut pixels, amount, seed.unwrap_or(0x1234_5678));
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_film_grain(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    amount: f32,
+    size: f32,
+    roughness: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_film_grain(&mut pixels, width, height, amount, size, roughness);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_exposure(
+    rgba_base64: String,
+    exposure: f32,
+    offset: f32,
+    gamma: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_exposure(&mut pixels, exposure, offset, gamma);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_gradient_map(
+    rgba_base64: String,
+    gradient_lut: Vec<[u8; 3]>,
+) -> Result<tauri::ipc::Response, String> {
+    let lut: [[u8; 3]; 256] = gradient_lut
+        .try_into()
+        .map_err(|_| "gradient_lut must have exactly 256 [r, g, b] entries".to_string())?;
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_gradient_map(&mut pixels, &lut);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_hue_saturation(
+    rgba_base64: String,
+    hue_shift: f32,
+    sat_shift: f32,
+    light_shift: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_hue_saturation(&mut pixels, hue_shift, sat_shift, light_shift);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_invert(rgba_base64: String) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    invert(&mut pixels);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_sharpen(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    amount: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_sharpen(&mut pixels, width, height, amount);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_vignette(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    amount: f32,
+    radius: f32,
+    roundness: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_vignette(&mut pixels, width, height, amount, radius, roundness);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_bloom_glow(
+    rgba_base64: String,
+    threshold: f32,
+    intensity: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_bloom_glow(&mut pixels, threshold, intensity);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+fn rust_apply_scanlines(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    spacing: usize,
+    line_width: usize,
+    intensity: f32,
+    horizontal: bool,
+    glow: f32,
+    black_level: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_scanlines(
+        &mut pixels,
+        width,
+        height,
+        spacing,
+        line_width,
+        intensity,
+        horizontal,
+        glow,
+        black_level,
+    );
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_color_overlay(
+    rgba_base64: String,
+    effect: ColorOverlayEffect,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_color_overlay(&mut pixels, &effect);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_outer_glow(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    effect: GlowEffect,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_outer_glow(&mut pixels, width, height, &effect);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_inner_glow(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    effect: GlowEffect,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_inner_glow(&mut pixels, width, height, &effect);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_warp_perspective(
+    rgba_base64: String,
+    src_width: u32,
+    src_height: u32,
+    corners: [Point; 4],
+    out_width: u32,
+    out_height: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let src = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    let warped = DistortWarp::warp_rgba_perspective(
+        &src, src_width, src_height, corners, out_width, out_height,
+    )
+    .ok_or_else(|| "Invalid or non-convex distortion quad".to_string())?;
+    Ok(tauri::ipc::Response::new(warped))
+}
+
 fn build_app_menu(
     app: &AppHandle,
     check_registry: &MenuCheckItems,
@@ -836,6 +1079,22 @@ pub fn run() {
             rust_apply_levels,
             rust_apply_dither,
             rust_blend_pixels,
+            rust_apply_camera_raw,
+            rust_apply_motion_blur,
+            rust_apply_add_noise,
+            rust_apply_film_grain,
+            rust_apply_exposure,
+            rust_apply_gradient_map,
+            rust_apply_hue_saturation,
+            rust_apply_invert,
+            rust_apply_sharpen,
+            rust_apply_vignette,
+            rust_apply_bloom_glow,
+            rust_apply_scanlines,
+            rust_apply_color_overlay,
+            rust_apply_outer_glow,
+            rust_apply_inner_glow,
+            rust_warp_perspective,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Compositor Tauri application");

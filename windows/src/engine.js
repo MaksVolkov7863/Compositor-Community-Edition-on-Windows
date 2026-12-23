@@ -1305,11 +1305,43 @@ class CompositorEngine {
         this.selectionPath = path;
     }
 
+    // --- Native Rust Acceleration Helpers (active inside Tauri v2) ---
+
+    _rustBackend() {
+        if (!this.isHeadless && typeof window !== 'undefined' && window.compositorRust) {
+            return window.compositorRust;
+        }
+        return null;
+    }
+
+    _applyRustPixelOp(layer, historyLabel, fn) {
+        const rust = this._rustBackend();
+        if (!rust || !layer || !layer.ctx) return false;
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        fn(rust, imgData.data)
+            .then((outPixels) => {
+                if (outPixels && outPixels.length === imgData.data.length) {
+                    imgData.data.set(outPixels);
+                    layer.ctx.putImageData(imgData, 0, 0);
+                    this.recordHistory(historyLabel);
+                    this.render();
+                }
+            })
+            .catch((err) => {
+                console.error(`Rust filter failed (${historyLabel}):`, err);
+            });
+        return true;
+    }
+
     // --- Color Adjustments & Filters ---
 
     applyLevels(blackPoint = 0, gamma = 1.0, whitePoint = 255, outBlack = 0, outWhite = 255) {
         const layer = this.getActiveLayer();
         if (!layer) return;
+
+        if (this._applyRustPixelOp(layer, 'Levels', (rust, px) =>
+            rust.applyLevels(px, blackPoint, gamma, whitePoint, outBlack, outWhite)
+        )) return;
 
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -1446,6 +1478,10 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
+        if (this._applyRustPixelOp(layer, 'Hue/Saturation', (rust, px) =>
+            rust.applyHueSaturation(px, hueShift, satShift, lightShift)
+        )) return;
+
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
 
@@ -1470,6 +1506,8 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
+        if (this._applyRustPixelOp(layer, 'Invert', (rust, px) => rust.applyInvert(px))) return;
+
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
 
@@ -1490,6 +1528,10 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
+        if (this._applyRustPixelOp(layer, `Gaussian Blur (${radius}px)`, (rust, px) =>
+            rust.applyGaussianBlur(px, layer.width, layer.height, radius, true)
+        )) return;
+
         // Fast canvas blur using CSS filter rendering
         const tempCanvas = this.createCanvas(layer.width, layer.height);
         tempCanvas.width = layer.width;
@@ -1509,6 +1551,10 @@ class CompositorEngine {
     applyAddNoise(amount = 20) {
         const layer = this.getActiveLayer();
         if (!layer) return;
+
+        if (this._applyRustPixelOp(layer, 'Add Noise', (rust, px) =>
+            rust.applyAddNoise(px, amount, Date.now() >>> 0)
+        )) return;
 
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -1531,6 +1577,10 @@ class CompositorEngine {
         if (distance <= 0) return;
         const layer = this.getActiveLayer();
         if (!layer) return;
+
+        if (this._applyRustPixelOp(layer, `Motion Blur (${distance}px)`, (rust, px) =>
+            rust.applyMotionBlur(px, layer.width, layer.height, angle, distance)
+        )) return;
 
         const rad = (angle * Math.PI) / 180;
         const dx = Math.cos(rad);
@@ -1577,6 +1627,10 @@ class CompositorEngine {
     applyFilmGrain(amount = 25, size = 1.5, roughness = 50) {
         const layer = this.getActiveLayer();
         if (!layer) return;
+
+        if (this._applyRustPixelOp(layer, 'Film Grain', (rust, px) =>
+            rust.applyFilmGrain(px, layer.width, layer.height, amount, size, roughness)
+        )) return;
 
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -1636,6 +1690,10 @@ class CompositorEngine {
     applyCameraRaw(settings = {}) {
         const layer = this.getActiveLayer();
         if (!layer) return;
+
+        if (!this.selection && this._applyRustPixelOp(layer, 'Camera Raw Filter', (rust, px) =>
+            rust.applyCameraRaw(px, settings)
+        )) return;
 
         const temperature = Math.max(-100, Math.min(100, settings.temperature || 0));
         const tint = Math.max(-100, Math.min(100, settings.tint || 0));
@@ -2405,6 +2463,9 @@ class CompositorEngine {
     applyCurvesSettings(settings) {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx || !settings || !settings.isValid) return false;
+        if (this._applyRustPixelOp(layer, 'Curves', (rust, px) =>
+            rust.applyCurves(px, settings)
+        )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         settings.applyTo(imgData);
         layer.ctx.putImageData(imgData, 0, 0);
@@ -2416,6 +2477,9 @@ class CompositorEngine {
     applyExposure(exposure = 0, offset = 0, gamma = 1.0) {
         const layer = this.getActiveLayer();
         if (!layer) return;
+        if (this._applyRustPixelOp(layer, 'Exposure', (rust, px) =>
+            rust.applyExposure(px, exposure, offset, gamma)
+        )) return;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
         const scale = Math.pow(2, exposure);
@@ -2444,6 +2508,10 @@ class CompositorEngine {
     applyGradientMap(gradientTable) {
         const layer = this.getActiveLayer();
         if (!layer) return;
+        if (Array.isArray(gradientTable) && gradientTable.length === 256 &&
+            this._applyRustPixelOp(layer, 'Gradient Map', (rust, px) =>
+                rust.applyGradientMap(px, gradientTable)
+            )) return;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
 

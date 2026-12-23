@@ -472,3 +472,186 @@ pub fn apply_dither(
         }
     }
 }
+
+/// Directional Motion Blur matching `applyMotionBlur` in `windows/src/engine.js`.
+pub fn apply_motion_blur(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    angle_deg: f32,
+    distance: f32,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || distance <= 0.0 {
+        return;
+    }
+
+    let rad = angle_deg.to_radians();
+    let dx = rad.cos();
+    let dy = -rad.sin();
+    let steps = distance.round().max(1.0) as i32;
+    let half = steps / 2;
+    let src = pixels.to_vec();
+
+    pixels
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row_out)| {
+            for x in 0..w {
+                let (mut r, mut g, mut b, mut a, mut count) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for s in -half..=half {
+                    let sx = (x as f32 + s as f32 * dx).round() as isize;
+                    let sy = (y as f32 + s as f32 * dy).round() as isize;
+                    if sx >= 0 && sx < w as isize && sy >= 0 && sy < h as isize {
+                        let idx = (sy as usize * w + sx as usize) * 4;
+                        r += src[idx] as u32;
+                        g += src[idx + 1] as u32;
+                        b += src[idx + 2] as u32;
+                        a += src[idx + 3] as u32;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    let out = x * 4;
+                    row_out[out] = ((r as f32 / count as f32).round()) as u8;
+                    row_out[out + 1] = ((g as f32 / count as f32).round()) as u8;
+                    row_out[out + 2] = ((b as f32 / count as f32).round()) as u8;
+                    row_out[out + 3] = ((a as f32 / count as f32).round()) as u8;
+                }
+            }
+        });
+}
+
+/// Deterministic monochromatic Add Noise matching `applyAddNoise` in `windows/src/engine.js`.
+pub fn apply_add_noise(pixels: &mut [u8], amount: f32, seed: u64) {
+    let factor = (amount / 100.0) * 255.0;
+    pixels
+        .par_chunks_exact_mut(4)
+        .enumerate()
+        .for_each(|(idx, px)| {
+            if px[3] == 0 {
+                return;
+            }
+            // SplitMix64 hash per pixel for fast parallel deterministic noise
+            let mut z = (idx as u64)
+                .wrapping_add(seed)
+                .wrapping_add(0x9e3779b97f4a7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            z ^= z >> 31;
+            let unit = (z as f64 / u64::MAX as f64) as f32 - 0.5;
+            let noise = unit * factor;
+            px[0] = (px[0] as f32 + noise).clamp(0.0, 255.0).round() as u8;
+            px[1] = (px[1] as f32 + noise).clamp(0.0, 255.0).round() as u8;
+            px[2] = (px[2] as f32 + noise).clamp(0.0, 255.0).round() as u8;
+        });
+}
+
+/// Organic multi-scale Film Grain matching `applyFilmGrain` in `windows/src/engine.js`.
+pub fn apply_film_grain(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    amount: f32,
+    size: f32,
+    roughness: f32,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+
+    let size = size.max(0.1);
+    let detail_size = (size * 0.35).max(0.5);
+    let strength = (if amount > 100.0 { 1.0 } else { amount / 100.0 }) * 0.35 * 255.0;
+    let rough = (roughness / 100.0).clamp(0.0, 1.0);
+
+    #[inline(always)]
+    fn lattice(ix: i32, iy: i32, s: u32) -> f32 {
+        let mut h =
+            ((ix as u32) ^ (iy as u32).wrapping_mul(0x85eb_ca6b)).wrapping_mul(0x9e37_79b9) ^ s;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x85eb_ca6b);
+        h ^= h >> 13;
+        ((h & 0xffff) as f32 / 65535.0) + (((h >> 16) & 0xffff) as f32 / 65535.0) - 1.0
+    }
+
+    #[inline(always)]
+    fn grain_field(u: f32, v: f32, scale: f32, s: u32) -> f32 {
+        let cell_x = (u / scale).floor() as i32;
+        let cell_y = (v / scale).floor() as i32;
+        let mut tx = u / scale - cell_x as f32;
+        let mut ty = v / scale - cell_y as f32;
+        tx = tx * tx * (3.0 - 2.0 * tx);
+        ty = ty * ty * (3.0 - 2.0 * ty);
+        let n00 = lattice(cell_x, cell_y, s);
+        let n10 = lattice(cell_x + 1, cell_y, s);
+        let n01 = lattice(cell_x, cell_y + 1, s);
+        let n11 = lattice(cell_x + 1, cell_y + 1, s);
+        let top = n00 + (n10 - n00) * tx;
+        let bottom = n01 + (n11 - n01) * tx;
+        (top + (bottom - top) * ty) * 1.6
+    }
+
+    const SEED: u32 = 0x4d5a_6b7c;
+    const FINE_SEED: u32 = SEED ^ 0xa511_e9b3;
+
+    pixels
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let fy = y as f32 + 0.5;
+            for x in 0..w {
+                let i = x * 4;
+                if row[i + 3] == 0 {
+                    continue;
+                }
+                let fx = x as f32 + 0.5;
+                let smooth = grain_field(fx, fy, size, SEED);
+                let fine = grain_field(fx, fy, detail_size, FINE_SEED);
+                let noise = (smooth + (fine - smooth) * rough) * strength;
+                row[i] = (row[i] as f32 + noise).clamp(0.0, 255.0).round() as u8;
+                row[i + 1] = (row[i + 1] as f32 + noise).clamp(0.0, 255.0).round() as u8;
+                row[i + 2] = (row[i + 2] as f32 + noise).clamp(0.0, 255.0).round() as u8;
+            }
+        });
+}
+
+/// Exposure adjustment (stops, offset, gamma) matching `applyExposure` in `windows/src/engine.js`.
+pub fn apply_exposure(pixels: &mut [u8], exposure: f32, offset: f32, gamma: f32) {
+    let scale = 2.0f32.powf(exposure);
+    let inv_gamma = 1.0 / gamma.max(0.01);
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let v = ((i as f32 / 255.0) * scale + (offset / 255.0)).clamp(0.0, 1.0);
+        *slot = (v.powf(inv_gamma) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
+        px[0] = lut[px[0] as usize];
+        px[1] = lut[px[1] as usize];
+        px[2] = lut[px[2] as usize];
+    });
+}
+
+/// Gradient Map matching `applyGradientMap` in `windows/src/engine.js` and `AdjustPixels.c`.
+pub fn apply_gradient_map(pixels: &mut [u8], gradient_lut: &[[u8; 3]; 256]) {
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
+        let level =
+            ((2126u32 * px[0] as u32 + 7152u32 * px[1] as u32 + 722u32 * px[2] as u32 + 5000)
+                / 10_000)
+                .min(255) as usize;
+        let rgb = gradient_lut[level];
+        px[0] = rgb[0];
+        px[1] = rgb[1];
+        px[2] = rgb[2];
+    });
+}

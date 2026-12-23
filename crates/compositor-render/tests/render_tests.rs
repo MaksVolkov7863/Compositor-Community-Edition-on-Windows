@@ -125,3 +125,100 @@ fn test_filters_and_selection_masks() {
     assert_eq!(inv[0], 255);
     assert_eq!(inv[3 * 10 + 3], 0);
 }
+
+#[test]
+fn test_camera_raw_exposure_and_gradient_map() {
+    use compositor_render::{
+        apply_add_noise, apply_camera_raw, apply_exposure, apply_film_grain, apply_gradient_map,
+        apply_motion_blur, CameraRawSettings,
+    };
+
+    let mut px = vec![100u8, 100, 100, 255];
+    let raw = CameraRawSettings {
+        exposure: 1.0,
+        temperature: 20.0,
+        ..Default::default()
+    };
+    apply_camera_raw(&mut px, &raw);
+    assert!(px[0] > px[2], "warm temperature should boost red over blue");
+    assert!(px[1] >= 195, "+1 stop exposure should roughly double green");
+
+    let mut exp_px = vec![100u8, 100, 100, 255];
+    apply_exposure(&mut exp_px, 1.0, 0.0, 1.0);
+    assert_eq!(exp_px, vec![200, 200, 200, 255]);
+
+    let mut lut = [[0u8; 3]; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = [255 - i as u8, i as u8, 128];
+    }
+    let mut gm = vec![255u8, 255, 255, 255];
+    apply_gradient_map(&mut gm, &lut);
+    assert_eq!(gm, vec![0, 255, 128, 255]);
+
+    let mut img = vec![128u8; 8 * 8 * 4];
+    apply_motion_blur(&mut img, 8, 8, 0.0, 4.0);
+    apply_add_noise(&mut img, 15.0, 42);
+    apply_film_grain(&mut img, 8, 8, 25.0, 1.5, 50.0);
+    assert_eq!(img.len(), 8 * 8 * 4);
+}
+
+#[test]
+fn test_distort_warp_and_layer_effects() {
+    use compositor_render::{
+        apply_color_overlay, apply_inner_glow, apply_outer_glow, ColorOverlayEffect, DistortWarp,
+        GlowEffect, Homography,
+    };
+
+    let quad = DistortWarp::corners(0.0, 0.0, 10.0, 10.0, 0.0, false, false);
+    assert!(DistortWarp::is_usable(quad));
+    assert!(DistortWarp::is_convex(quad));
+
+    let h = Homography::from_unit_square(quad);
+    let mid = h.map_point(Point::new(0.5, 0.5));
+    assert!((mid.x - 5.0).abs() < 1e-6);
+    assert!((mid.y - 5.0).abs() < 1e-6);
+
+    let src = [200u8, 100, 50, 255].repeat(16);
+    let warped = DistortWarp::warp_rgba_perspective(&src, 4, 4, quad, 10, 10).expect("warp ok");
+    assert_eq!(warped.len(), 10 * 10 * 4);
+    assert_eq!(
+        &warped[(5 * 10 + 5) * 4..(5 * 10 + 5) * 4 + 4],
+        &[200, 100, 50, 255]
+    );
+
+    // Color Overlay
+    let mut px = vec![0u8, 0, 0, 255];
+    let overlay = ColorOverlayEffect {
+        red: 1.0,
+        green: 0.0,
+        blue: 0.0,
+        opacity: 1.0,
+        enabled: true,
+    };
+    assert!(overlay.is_valid());
+    apply_color_overlay(&mut px, &overlay);
+    assert_eq!(px, vec![255, 0, 0, 255]);
+
+    // Outer Glow & Inner Glow on a 5x5 canvas with center opaque pixel
+    let mut glow_canvas = vec![0u8; 5 * 5 * 4];
+    let center = (2 * 5 + 2) * 4;
+    glow_canvas[center..center + 4].copy_from_slice(&[255, 255, 255, 255]);
+    let glow = GlowEffect {
+        size: 2.0,
+        red: 0.0,
+        green: 1.0,
+        blue: 0.0,
+        opacity: 0.8,
+        enabled: true,
+    };
+    assert!(glow.is_valid_outer());
+    assert!(glow.is_valid_inner());
+    apply_outer_glow(&mut glow_canvas, 5, 5, &glow);
+    // Neighbor pixel should now have non-zero green glow alpha
+    let neighbor = (2 * 5 + 1) * 4;
+    assert!(glow_canvas[neighbor + 3] > 0);
+    assert_eq!(glow_canvas[neighbor + 1], 255);
+
+    apply_inner_glow(&mut glow_canvas, 5, 5, &glow);
+    assert_eq!(glow_canvas[center + 3], 255);
+}
