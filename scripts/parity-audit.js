@@ -47,7 +47,7 @@ const SUITE_MAPPINGS = {
     'BrushPerformanceTests': { status: 'partial', js: 'windows/tests/large-canvas-brush.test.js', desc: 'Brush rasterization performance (needs Windows hardware timing)' },
     'BrushRecoveryTests': { status: 'js', js: 'windows/tests/native-paint-brush.test.js', desc: 'Stroke recovery/cancel on blur and pointercancel' },
     'BrushTests': { status: 'rust+js', js: 'windows/tests/native-paint-brush.test.js', rust: 'crates/compositor-render/src/paint.rs', desc: 'Native Rust brush spacing, hardness, flow, selection clipping' },
-    'CMYKTests': { status: 'missing', desc: 'CMYK color space / ICC profile conversion (not implemented)' },
+    'CMYKTests': { status: 'rust+js', js: 'windows/tests/cmyk-proof-export.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'ICC CMYK soft proofing, gamut warning LUT, CMYK PSD import, and CMYK TIFF/JPEG/PDF export' },
     'CameraRawApplyTests': { status: 'rust+js', js: 'windows/tests/camera-raw.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Camera Raw filter commit & undo' },
     'CameraRawGPUPerformanceTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Camera Raw runs on Rayon CPU; GPU shader benchmark pending on Windows' },
     'CameraRawGPUTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Camera Raw CPU parity tested; GPU compute shader pending' },

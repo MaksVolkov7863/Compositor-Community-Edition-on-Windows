@@ -817,3 +817,188 @@ fn test_psd_artboards_and_group_hierarchy() {
     );
     assert_eq!(&blue.rgba[0..4], &[0, 0, 255, 255]);
 }
+
+#[test]
+fn test_cmyk_soft_proof_gamut_export_and_cmyk_psd() {
+    use compositor_format::{
+        apply_soft_proof_rgba, build_proof_lookups, builtin_generic_cmyk_profile_bytes,
+        decode_psd_layers, encode_jpeg_cmyk, encode_pdf_cmyk, encode_tiff_cmyk, list_cmyk_profiles,
+        rgba_to_cmyk, BUILTIN_CMYK_PROFILE_NAME, PROOF_LUT_DIMENSION,
+    };
+
+    // 1. Profile enumeration always includes built-in Generic CMYK Profile
+    let profiles = list_cmyk_profiles();
+    assert!(profiles.iter().any(|p| p.name == BUILTIN_CMYK_PROFILE_NAME));
+    let icc = builtin_generic_cmyk_profile_bytes();
+
+    // 2. Soft proof + gamut warning 3D LUT (matches upstream CMYKTests.proofDullsWhatInkCantPrint)
+    let lookups = build_proof_lookups(icc).expect("build proof lookups");
+    let n = PROOF_LUT_DIMENSION;
+    let entry = |data: &[f32], r: usize, g: usize, b: usize| -> [f32; 3] {
+        let i = ((b * n + g) * n + r) * 4;
+        [data[i], data[i + 1], data[i + 2]]
+    };
+
+    let gray = entry(&lookups.proof, 16, 16, 16);
+    assert!(
+        gray.iter().all(|&c| (c - 0.5).abs() < 0.04),
+        "mid gray prints neutrally: {gray:?}"
+    );
+    let blue = entry(&lookups.proof, 0, 0, n - 1);
+    assert!(
+        blue[2] < 0.95 || blue[0] > 0.05,
+        "saturated blue must dull in CMYK print gamut: {blue:?}"
+    );
+    assert_eq!(entry(&lookups.warning, 0, 0, n - 1), [0.5, 0.5, 0.5]);
+    assert_eq!(entry(&lookups.warning, 16, 16, 16), gray);
+    assert_eq!(entry(&lookups.marked, 0, 0, n - 1), [0.5, 0.5, 0.5]);
+    assert_eq!(entry(&lookups.marked, n - 1, n - 1, n - 1), [1.0, 1.0, 1.0]);
+
+    // Soft proof in-place on RGBA buffer preserves alpha & dulls saturated blue
+    let mut swatch = vec![0u8, 0, 255, 255, 128, 128, 128, 200];
+    apply_soft_proof_rgba(&mut swatch, icc, true, false).expect("soft proof rgba");
+    assert!(
+        swatch[2] < 240,
+        "saturated blue dulled: {:?}",
+        &swatch[0..4]
+    );
+    assert_eq!(swatch[3], 255);
+    assert!((swatch[4] as i32 - 128).abs() <= 10 && swatch[7] == 200);
+
+    // 3. Export test raster (half saturated blue, half mid gray) to CMYK TIFF, JPEG, PDF
+    let (w, h) = (8u32, 4u32);
+    let mut raster = Vec::with_capacity((w * h * 4) as usize);
+    for _y in 0..h {
+        for x in 0..w {
+            if x < 4 {
+                raster.extend_from_slice(&[0, 0, 255, 255]);
+            } else {
+                raster.extend_from_slice(&[128, 128, 128, 255]);
+            }
+        }
+    }
+
+    // 3a. TIFF CMYK: PhotometricInterpretation == 5 (CMYK) + ICCProfile tag 34675
+    let tiff_bytes = encode_tiff_cmyk(&raster, w, h, 300, icc).expect("encode CMYK TIFF");
+    let mut dec =
+        tiff::decoder::Decoder::new(std::io::Cursor::new(&tiff_bytes)).expect("open TIFF");
+    assert_eq!(
+        dec.get_tag_u32(tiff::tags::Tag::PhotometricInterpretation)
+            .expect("PhotometricInterpretation"),
+        5
+    );
+    let embedded_icc = dec
+        .get_tag_u8_vec(tiff::tags::Tag::IccProfile)
+        .expect("ICCProfile tag 34675");
+    assert_eq!(embedded_icc, icc);
+
+    // 3b. JPEG CMYK: 4-component SOF0/SOF2 + APP2 ICC_PROFILE marker
+    let jpeg_bytes = encode_jpeg_cmyk(&raster, w, h, 92, icc).expect("encode CMYK JPEG");
+    assert_eq!(&jpeg_bytes[0..2], &[0xFF, 0xD8]);
+    assert!(
+        jpeg_bytes.windows(12).any(|w| w == b"ICC_PROFILE\0"),
+        "JPEG must embed APP2 ICC_PROFILE"
+    );
+    // Verify Adobe APP14 marker ("Adobe") is present for CMYK JPEG
+    assert!(
+        jpeg_bytes.windows(5).any(|w| w == b"Adobe"),
+        "CMYK JPEG must contain Adobe APP14 marker"
+    );
+
+    // 3c. PDF CMYK: single page with /ICCBased, /N 4, /Alternate /DeviceCMYK
+    let pdf_bytes = encode_pdf_cmyk(&raster, w, h, 300, icc).expect("encode CMYK PDF");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_text.starts_with("%PDF-1.4"));
+    assert!(pdf_text.contains("/N 4"));
+    assert!(pdf_text.contains("/DeviceCMYK"));
+    assert!(pdf_text.contains("/ICCBased"));
+
+    // 4. Layered CMYK PSD (color_mode = 4, Image Resource 0x040F ICC profile) opens as sRGB
+    let red_cmyk = rgba_to_cmyk(&[255, 0, 0, 255], [255, 255, 255], icc).unwrap();
+    let gray_cmyk = rgba_to_cmyk(&[128, 128, 128, 255], [255, 255, 255], icc).unwrap();
+
+    // Build Image Resources block containing 0x040F ICC profile
+    let mut resources = Vec::new();
+    resources.extend_from_slice(b"8BIM");
+    resources.extend_from_slice(&0x040Fu16.to_be_bytes());
+    resources.extend_from_slice(&0u16.to_be_bytes()); // empty Pascal name padded even
+    resources.extend_from_slice(&(icc.len() as u32).to_be_bytes());
+    resources.extend_from_slice(icc);
+    if !icc.len().is_multiple_of(2) {
+        resources.push(0);
+    }
+
+    // Build 2 CMYK layers ("Red" and "Gray"), 1x1 each, channels 0..=3 inverted (255 - ink)
+    let mut records = Vec::new();
+    let mut chan_data = Vec::new();
+    for (name, cmyk) in [("Red", &red_cmyk), ("Gray", &gray_cmyk)] {
+        records.extend_from_slice(&0i32.to_be_bytes());
+        records.extend_from_slice(&0i32.to_be_bytes());
+        records.extend_from_slice(&1i32.to_be_bytes());
+        records.extend_from_slice(&1i32.to_be_bytes());
+        records.extend_from_slice(&4u16.to_be_bytes());
+        for cid in 0i16..4 {
+            records.extend_from_slice(&cid.to_be_bytes());
+            records.extend_from_slice(&3u32.to_be_bytes()); // 2-byte raw header + 1 pixel
+        }
+        records.extend_from_slice(b"8BIMnorm");
+        records.extend_from_slice(&[255, 0, 0, 0]);
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&0u32.to_be_bytes());
+        extra.extend_from_slice(&0u32.to_be_bytes());
+        let nb = name.as_bytes();
+        extra.push(nb.len() as u8);
+        extra.extend_from_slice(nb);
+        let pad4 = (4 - ((1 + nb.len()) % 4)) % 4;
+        extra.extend(std::iter::repeat_n(0u8, pad4));
+        records.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+        records.extend_from_slice(&extra);
+
+        for &ink in cmyk.iter().take(4) {
+            chan_data.extend_from_slice(&0u16.to_be_bytes());
+            chan_data.push(255 - ink); // Photoshop inverted CMYK channel
+        }
+    }
+    let mut layer_info = Vec::new();
+    layer_info.extend_from_slice(&2i16.to_be_bytes());
+    layer_info.extend_from_slice(&records);
+    layer_info.extend_from_slice(&chan_data);
+    if !layer_info.len().is_multiple_of(2) {
+        layer_info.push(0);
+    }
+    let mut layer_section = Vec::new();
+    layer_section.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
+    layer_section.extend_from_slice(&layer_info);
+
+    let mut cmyk_psd = Vec::new();
+    cmyk_psd.extend_from_slice(b"8BPS");
+    cmyk_psd.extend_from_slice(&1u16.to_be_bytes());
+    cmyk_psd.extend_from_slice(&[0u8; 6]);
+    cmyk_psd.extend_from_slice(&4u16.to_be_bytes()); // 4 CMYK channels
+    cmyk_psd.extend_from_slice(&1u32.to_be_bytes());
+    cmyk_psd.extend_from_slice(&1u32.to_be_bytes());
+    cmyk_psd.extend_from_slice(&8u16.to_be_bytes());
+    cmyk_psd.extend_from_slice(&4u16.to_be_bytes()); // ColorMode 4 = CMYK
+    cmyk_psd.extend_from_slice(&0u32.to_be_bytes());
+    cmyk_psd.extend_from_slice(&(resources.len() as u32).to_be_bytes());
+    cmyk_psd.extend_from_slice(&resources);
+    cmyk_psd.extend_from_slice(&(layer_section.len() as u32).to_be_bytes());
+    cmyk_psd.extend_from_slice(&layer_section);
+
+    let decoded_cmyk = decode_psd_layers(&cmyk_psd).expect("decode CMYK PSD layers");
+    assert_eq!(
+        decoded_cmyk.doc.cmyk_profile_name.as_deref(),
+        Some(BUILTIN_CMYK_PROFILE_NAME)
+    );
+    assert_eq!(decoded_cmyk.layers.len(), 2);
+    let red_px = &decoded_cmyk.layers[0].rgba;
+    assert!(
+        red_px[0] < 250 || red_px[1] > 5,
+        "CMYK red prints duller than pure screen red: {red_px:?}"
+    );
+    let gray_px = &decoded_cmyk.layers[1].rgba;
+    assert!(
+        gray_px[0..3].iter().all(|&c| (c as i32 - 128).abs() <= 6) && gray_px[3] == 255,
+        "CMYK mid gray stays neutral: {gray_px:?}"
+    );
+}

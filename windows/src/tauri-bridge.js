@@ -110,6 +110,29 @@
     root.compositorRust = {
         inspectComp: (filePath) => invoke('comp_inspect', { filePath }),
         listSystemFonts: () => invoke('list_system_fonts'),
+        listCmykProfiles: () => invoke('cmyk_list_profiles'),
+        applyCmykSoftProof: async (rgba, width, height, options = {}) => {
+            const buf = await invoke('cmyk_soft_proof_raw', packBinaryPacket({
+                width,
+                height,
+                profileId: options.profileId || null,
+                proofColors: options.proofColors !== false,
+                gamutWarning: Boolean(options.gamutWarning)
+            }, toUint8(rgba)));
+            return new Uint8ClampedArray(buf);
+        },
+        exportCmyk: (options) => {
+            const bytes = toUint8(options.rgba);
+            return invoke('cmyk_export_raw', packBinaryPacket({
+                format: options.format || 'tiff',
+                width: options.width,
+                height: options.height,
+                dpi: options.dpi || 300,
+                quality: options.quality || 92,
+                profileId: options.profileId || null,
+                defaultPath: options.defaultPath || null
+            }, bytes));
+        },
         loadComp: (filePath) => invoke('comp_load', { filePath }),
         saveComp: (filePath, manifest, assets) => invoke('comp_save', { filePath, manifest, assets }),
         inspectPsd: (filePath) => invoke('psd_inspect', { filePath }),

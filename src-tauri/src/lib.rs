@@ -4,10 +4,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
-    decode_gif_frames, decode_image_file, decode_psd_layers, encode_gif_frames, encode_psd_layers,
-    encode_tiff, encode_webp, export_movie_processed, extract_movie_frame, probe_movie, read_psd,
-    CompDocument, CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
-    PsdExportDocument, PsdExportLayer,
+    apply_soft_proof_rgba, decode_gif_frames, decode_image_file, decode_psd_layers,
+    encode_gif_frames, encode_jpeg_cmyk, encode_pdf_cmyk, encode_psd_layers, encode_tiff,
+    encode_tiff_cmyk, encode_webp, export_movie_processed, extract_movie_frame, list_cmyk_profiles,
+    probe_movie, read_psd, resolve_cmyk_profile_bytes, CmykProfileInfo, CompDocument, CompManifest,
+    CompPackage, GifFrame, MovieCropRect, MovieExportOptions, PsdExportDocument, PsdExportLayer,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
@@ -2275,6 +2276,7 @@ fn build_app_menu(
             &item("export-webp", "Export WebP…", None)?,
             &item("export-gif", "Export Animated GIF…", None)?,
             &item("export-tiff", "Export TIFF…", None)?,
+            &item("export-pdf-cmyk", "Export PDF (CMYK)…", None)?,
             &item("export-psd", "Export PSD (Multi-Layer)…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
@@ -2507,6 +2509,10 @@ fn build_app_menu(
             &PredefinedMenuItem::separator(app)?,
             &item("toggle-navigator", "Navigator", None)?,
             &item("clear-guides", "Clear Guides", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("toggle-cmyk-proof", "CMYK Soft Proof", None)?,
+            &item("toggle-gamut-warning", "Gamut Warning", None)?,
+            &item("cmyk-proof-profile", "Proof Profile…", None)?,
         ],
     )?;
 
@@ -2721,6 +2727,8 @@ fn psd_decode_layers_raw(file_path: String) -> Result<tauri::ipc::Response, Stri
                     "width": decoded.doc.width,
                     "height": decoded.doc.height,
                     "resolution": decoded.doc.resolution,
+                    "colorMode": decoded.doc.color_mode,
+                    "cmykProfileName": decoded.doc.cmyk_profile_name,
                     "layers": layers_meta,
                     "artboards": artboards_meta
                 }),
@@ -3062,6 +3070,151 @@ fn psd_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, 
     }
 }
 
+#[tauri::command]
+fn cmyk_list_profiles() -> Vec<CmykProfileInfo> {
+    list_cmyk_profiles()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCmykProofHeader {
+    width: u32,
+    height: u32,
+    profile_id: Option<String>,
+    #[serde(default = "default_true_flag")]
+    proof_colors: bool,
+    #[serde(default)]
+    gamut_warning: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[tauri::command]
+async fn cmyk_soft_proof_raw(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let (hdr, raw): (RawCmykProofHeader, &[u8]) = unpack_binary_request(&request)?;
+    let expected = u64::from(hdr.width) * u64::from(hdr.height) * 4;
+    if expected == 0 || raw.len() as u64 != expected {
+        return Err("Invalid CMYK soft proof buffer dimensions".into());
+    }
+    let mut pixels = raw.to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, profile_bytes) =
+            resolve_cmyk_profile_bytes(hdr.profile_id.as_deref()).map_err(|e| e.to_string())?;
+        apply_soft_proof_rgba(
+            &mut pixels,
+            &profile_bytes,
+            hdr.proof_colors,
+            hdr.gamut_warning,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(pixels))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCmykExportHeader {
+    format: String,
+    width: u32,
+    height: u32,
+    #[serde(default = "default_cmyk_dpi")]
+    dpi: u16,
+    #[serde(default = "default_cmyk_quality")]
+    quality: u8,
+    profile_id: Option<String>,
+    default_path: Option<String>,
+}
+
+fn default_cmyk_dpi() -> u16 {
+    300
+}
+
+fn default_cmyk_quality() -> u8 {
+    92
+}
+
+#[tauri::command]
+fn cmyk_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, String> {
+    let (hdr, pixels): (RawCmykExportHeader, &[u8]) = unpack_binary_request(&request)?;
+    let fmt = hdr.format.to_ascii_lowercase();
+    let (title, fallback_name, filter_name, exts): (&str, &str, &str, &[&str]) = match fmt.as_str()
+    {
+        "tiff" | "tif" => (
+            "Export CMYK TIFF",
+            "Compositor_CMYK.tif",
+            "CMYK TIFF Image (*.tif, *.tiff)",
+            &["tif", "tiff"],
+        ),
+        "jpeg" | "jpg" => (
+            "Export CMYK JPEG",
+            "Compositor_CMYK.jpg",
+            "CMYK JPEG Image (*.jpg, *.jpeg)",
+            &["jpg", "jpeg"],
+        ),
+        "pdf" => (
+            "Export CMYK PDF",
+            "Compositor_CMYK.pdf",
+            "CMYK PDF Document (*.pdf)",
+            &["pdf"],
+        ),
+        _ => return Err(format!("Unsupported CMYK export format: {}", hdr.format)),
+    };
+    let default_name = hdr
+        .default_path
+        .unwrap_or_else(|| fallback_name.to_string());
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title(title)
+        .set_file_name(&default_name)
+        .add_filter(filter_name, exts)
+        .save_file()
+    else {
+        return Ok(ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        });
+    };
+
+    let (_, profile_bytes) =
+        resolve_cmyk_profile_bytes(hdr.profile_id.as_deref()).map_err(|e| e.to_string())?;
+    let encoded = match fmt.as_str() {
+        "tiff" | "tif" => encode_tiff_cmyk(pixels, hdr.width, hdr.height, hdr.dpi, &profile_bytes),
+        "jpeg" | "jpg" => {
+            encode_jpeg_cmyk(pixels, hdr.width, hdr.height, hdr.quality, &profile_bytes)
+        }
+        _ => encode_pdf_cmyk(pixels, hdr.width, hdr.height, hdr.dpi, &profile_bytes),
+    };
+    match encoded {
+        Ok(bytes) => match std::fs::write(&target_path, bytes) {
+            Ok(()) => Ok(ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            }),
+            Err(e) => Ok(ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            }),
+        },
+        Err(e) => Ok(ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -3175,6 +3328,9 @@ pub fn run() {
             psd_decode_layers,
             psd_decode_layers_raw,
             psd_export_raw,
+            cmyk_list_profiles,
+            cmyk_soft_proof_raw,
+            cmyk_export_raw,
             fonts::list_system_fonts,
             rust_apply_clone_stamp,
             rust_apply_filter_raw,

@@ -75,6 +75,8 @@ pub struct PsdDocument {
     pub image_data_offset: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icc_profile: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmyk_profile_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -709,6 +711,15 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
         }
     }
 
+    let cmyk_profile_name = if color_mode == 4 {
+        icc_profile
+            .as_deref()
+            .and_then(crate::cmyk::profile_description)
+            .or_else(|| Some(crate::cmyk::BUILTIN_CMYK_PROFILE_NAME.to_string()))
+    } else {
+        None
+    };
+
     Ok(PsdDocument {
         version,
         is_psb,
@@ -721,10 +732,11 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
         layers,
         image_data_offset: offset,
         icc_profile,
+        cmyk_profile_name,
     })
 }
 
-/// Decodes the flattened Image Data section of an 8-bit RGB or Grayscale PSD/PSB to RGBA8.
+/// Decodes the flattened Image Data section of an 8-bit RGB, Grayscale, or CMYK PSD/PSB to RGBA8.
 pub fn decode_psd_composite(buf: &[u8]) -> Result<PsdComposite, FormatError> {
     let doc = read_psd(buf)?;
     if doc.depth != 8 {
@@ -733,7 +745,7 @@ pub fn decode_psd_composite(buf: &[u8]) -> Result<PsdComposite, FormatError> {
             doc.depth
         )));
     }
-    if doc.color_mode != 3 && doc.color_mode != 1 {
+    if doc.color_mode != 3 && doc.color_mode != 1 && doc.color_mode != 4 {
         return Err(FormatError::InvalidFormat(format!(
             "Unsupported PSD color mode: {}",
             doc.color_mode
@@ -836,23 +848,46 @@ pub fn decode_psd_composite(buf: &[u8]) -> Result<PsdComposite, FormatError> {
         }
     }
 
-    let gray = doc.color_mode == 1;
-    let alpha_idx = if gray {
-        (channels > 1).then_some(1)
-    } else {
-        (channels > 3).then_some(3)
-    };
-
-    let mut rgba = vec![0u8; plane_size * 4];
-    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        px[0] = planes[0][i];
-        px[1] = if gray { planes[0][i] } else { planes[1][i] };
-        px[2] = if gray { planes[0][i] } else { planes[2][i] };
-        px[3] = match alpha_idx {
-            Some(idx) => planes[idx][i],
-            None => 255,
+    let rgba = if doc.color_mode == 4 {
+        if channels < 4 {
+            return Err(FormatError::InvalidFormat(
+                "CMYK PSD requires at least 4 channels".into(),
+            ));
+        }
+        // Photoshop stores CMYK channels inverted (0 = 100% ink, 255 = 0% ink).
+        let mut cmyk = vec![0u8; plane_size * 4];
+        for (i, px) in cmyk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = 255 - planes[0][i];
+            px[1] = 255 - planes[1][i];
+            px[2] = 255 - planes[2][i];
+            px[3] = 255 - planes[3][i];
+        }
+        let alpha = (channels > 4).then(|| planes[4].as_slice());
+        let prof: &[u8] = match doc.icc_profile.as_deref() {
+            Some(p) => p,
+            None => crate::cmyk::builtin_generic_cmyk_profile_bytes(),
         };
-    }
+        crate::cmyk::cmyk_to_rgba(&cmyk, alpha, prof)?
+    } else {
+        let gray = doc.color_mode == 1;
+        let alpha_idx = if gray {
+            (channels > 1).then_some(1)
+        } else {
+            (channels > 3).then_some(3)
+        };
+
+        let mut out = vec![0u8; plane_size * 4];
+        for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = planes[0][i];
+            px[1] = if gray { planes[0][i] } else { planes[1][i] };
+            px[2] = if gray { planes[0][i] } else { planes[2][i] };
+            px[3] = match alpha_idx {
+                Some(idx) => planes[idx][i],
+                None => 255,
+            };
+        }
+        out
+    };
 
     Ok(PsdComposite {
         width: doc.width,
@@ -959,7 +994,7 @@ fn decode_channel_plane(
     }
 }
 
-/// Parses an 8-bit RGB/Grayscale PSD/PSB and decodes every individual layer's RGBA8 pixel buffer.
+/// Parses an 8-bit RGB, Grayscale, or CMYK PSD/PSB and decodes every individual layer's RGBA8 pixel buffer.
 pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> {
     let doc = read_psd(buf)?;
     if doc.depth != 8 {
@@ -968,7 +1003,7 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
             doc.depth
         )));
     }
-    if doc.color_mode != 3 && doc.color_mode != 1 {
+    if doc.color_mode != 3 && doc.color_mode != 1 && doc.color_mode != 4 {
         return Err(FormatError::InvalidFormat(format!(
             "Unsupported PSD color mode: {}",
             doc.color_mode
@@ -1052,14 +1087,16 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
 
     let mut decoded_layers = Vec::with_capacity(doc.layers.len());
     let is_gray = doc.color_mode == 1;
+    let is_cmyk = doc.color_mode == 4;
 
     for (meta, chans) in doc.layers.iter().zip(layer_channels.iter()) {
         let lw = meta.bounds.width as usize;
         let lh = meta.bounds.height as usize;
         let plane_size = lw * lh;
-        let mut r_plane: Option<Vec<u8>> = None;
-        let mut g_plane: Option<Vec<u8>> = None;
-        let mut b_plane: Option<Vec<u8>> = None;
+        let mut c0_plane: Option<Vec<u8>> = None;
+        let mut c1_plane: Option<Vec<u8>> = None;
+        let mut c2_plane: Option<Vec<u8>> = None;
+        let mut c3_plane: Option<Vec<u8>> = None;
         let mut a_plane: Option<Vec<u8>> = None;
 
         for &(chan_id, chan_len) in chans {
@@ -1070,41 +1107,58 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
             if plane_size == 0 {
                 continue;
             }
-            if matches!(chan_id, -1..=2) {
+            if matches!(chan_id, -1..=3) {
                 if let Ok(plane) = decode_channel_plane(slice, lw, lh, doc.is_psb) {
                     match chan_id {
                         -1 => a_plane = Some(plane),
-                        0 => r_plane = Some(plane),
-                        1 => g_plane = Some(plane),
-                        2 => b_plane = Some(plane),
+                        0 => c0_plane = Some(plane),
+                        1 => c1_plane = Some(plane),
+                        2 => c2_plane = Some(plane),
+                        3 => c3_plane = Some(plane),
                         _ => {}
                     }
                 }
             }
         }
 
-        let mut rgba = vec![0u8; plane_size * 4];
-        if plane_size > 0 {
-            for i in 0..plane_size {
-                let j = i * 4;
-                let r = r_plane.as_ref().map_or(0, |p| p[i]);
+        let rgba = if plane_size == 0 {
+            Vec::new()
+        } else if is_cmyk {
+            // Photoshop stores CMYK layer channels inverted (0 = 100% ink, 255 = 0% ink).
+            let mut cmyk = vec![0u8; plane_size * 4];
+            for (i, px) in cmyk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                px[0] = 255 - c0_plane.as_ref().map_or(255, |p| p[i]);
+                px[1] = 255 - c1_plane.as_ref().map_or(255, |p| p[i]);
+                px[2] = 255 - c2_plane.as_ref().map_or(255, |p| p[i]);
+                px[3] = 255 - c3_plane.as_ref().map_or(255, |p| p[i]);
+            }
+            let prof: &[u8] = match doc.icc_profile.as_deref() {
+                Some(p) => p,
+                None => crate::cmyk::builtin_generic_cmyk_profile_bytes(),
+            };
+            crate::cmyk::cmyk_to_rgba(&cmyk, a_plane.as_deref(), prof)?
+        } else {
+            let mut out = vec![0u8; plane_size * 4];
+            for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let r = c0_plane.as_ref().map_or(0, |p| p[i]);
                 let g = if is_gray {
                     r
                 } else {
-                    g_plane.as_ref().map_or(0, |p| p[i])
+                    c1_plane.as_ref().map_or(0, |p| p[i])
                 };
                 let b = if is_gray {
                     r
                 } else {
-                    b_plane.as_ref().map_or(0, |p| p[i])
+                    c2_plane.as_ref().map_or(0, |p| p[i])
                 };
                 let a = a_plane.as_ref().map_or(255, |p| p[i]);
-                rgba[j] = r;
-                rgba[j + 1] = g;
-                rgba[j + 2] = b;
-                rgba[j + 3] = a;
+                px[0] = r;
+                px[1] = g;
+                px[2] = b;
+                px[3] = a;
             }
-        }
+            out
+        };
 
         decoded_layers.push(DecodedPsdLayer {
             meta: meta.clone(),

@@ -31,6 +31,7 @@
                         <div class="dropdown-item" onclick="triggerAction('export-webp')">Export WebP…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-gif')">Export Animated GIF…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-tiff')">Export TIFF…</div>
+                        <div class="dropdown-item" onclick="triggerAction('export-pdf-cmyk')">Export PDF (CMYK)…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-psd')">Export PSD (Multi-Layer)…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('close-tab')">Close Tab<span class="shortcut">Ctrl+W</span></div>
@@ -183,6 +184,10 @@
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" data-check="navigator" onclick="triggerAction('toggle-navigator')">Navigator</div>
                         <div class="dropdown-item" onclick="triggerAction('clear-guides')">Clear Guides</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" data-check="cmykProof" onclick="triggerAction('toggle-cmyk-proof')">CMYK Soft Proof</div>
+                        <div class="dropdown-item" data-check="gamutWarning" onclick="triggerAction('toggle-gamut-warning')">Gamut Warning</div>
+                        <div class="dropdown-item" onclick="triggerAction('cmyk-proof-profile')">Proof Profile…</div>
                     </div>
                 </div>
                 <div class="menu-item" data-menu="help">Help
@@ -1488,6 +1493,7 @@
     <script src="ui/command-palette-ui.js"></script>
     <script src="ui/document-tabs.js"></script>
     <script src="ui/font-menu-faces.js"></script>
+    <script src="ui/cmyk-proofing.js"></script>
     <script src="psd-reader.js"></script>
     <script>
         // Initialize Engine
@@ -3229,7 +3235,11 @@
                 case 'export-webp': handleExportWebP(); break;
                 case 'export-gif': handleExportGif(); break;
                 case 'export-tiff': handleExportTIFF(); break;
+                case 'export-pdf-cmyk': handleExportCMYK('pdf'); break;
                 case 'export-psd': handleExportPSD(); break;
+                case 'toggle-cmyk-proof': handleToggleCmykProof(); break;
+                case 'toggle-gamut-warning': handleToggleGamutWarning(); break;
+                case 'cmyk-proof-profile': handleChooseCmykProfile(); break;
                 case 'close-tab': DocumentTabs.close(); break;
                 case 'command-palette': CommandPalette.toggle(); break;
                 case 'grid-settings': GridOverlay.openSettings(); break;
@@ -3497,6 +3507,10 @@
                         engine.notifyUI();
                     };
                     if (psd && psd.success && psd.layers && psd.layers.length > 0) {
+                        if (psd.colorMode === 4 && typeof CMYKProofing !== 'undefined') {
+                            CMYKProofing.adoptFromOpenedPsd(_cmykProofState, psd);
+                            engine.proofProfile = _cmykProofState.profileName;
+                        }
                         const artboardDocs = typeof PSDReader !== 'undefined'
                             ? PSDReader.splitArtboardDocuments(psd)
                             : null;
@@ -3725,7 +3739,109 @@
             }
         }
 
+        const _cmykProofState = typeof CMYKProofing !== 'undefined'
+            ? CMYKProofing.createState()
+            : { proofColors: false, gamutWarning: false, profileId: 'builtin:generic-cmyk', profileName: 'Generic CMYK Profile', profiles: [] };
+
+        async function ensureCmykProfilesLoaded() {
+            if (window.compositorRust && typeof window.compositorRust.listCmykProfiles === 'function') {
+                try {
+                    const list = await window.compositorRust.listCmykProfiles();
+                    if (typeof CMYKProofing !== 'undefined') CMYKProofing.setProfiles(_cmykProofState, list);
+                } catch (_) {}
+            }
+            return _cmykProofState;
+        }
+
+        async function applyCanvasCmykSoftProofIfActive() {
+            if (!_cmykProofState.proofColors && !_cmykProofState.gamutWarning) return;
+            if (!window.compositorRust || typeof window.compositorRust.applyCmykSoftProof !== 'function') return;
+            const img = engine.ctx.getImageData(0, 0, engine.width, engine.height);
+            try {
+                const proofed = await window.compositorRust.applyCmykSoftProof(img.data, engine.width, engine.height, {
+                    profileId: _cmykProofState.profileId,
+                    proofColors: _cmykProofState.proofColors,
+                    gamutWarning: _cmykProofState.gamutWarning
+                });
+                const out = engine.ctx.createImageData(engine.width, engine.height);
+                out.data.set(proofed);
+                engine.ctx.putImageData(out, 0, 0);
+            } catch (err) {
+                engine.notifyStatus(`CMYK Soft Proof error: ${err.message || err}`);
+            }
+        }
+
+        async function handleToggleCmykProof() {
+            await ensureCmykProfilesLoaded();
+            _cmykProofState.proofColors = !_cmykProofState.proofColors;
+            engine.cmykProofEnabled = _cmykProofState.proofColors;
+            engine.proofProfile = _cmykProofState.profileName;
+            engine.render();
+            if (_cmykProofState.proofColors || _cmykProofState.gamutWarning) {
+                await applyCanvasCmykSoftProofIfActive();
+            }
+            engine.notifyStatus(_cmykProofState.proofColors
+                ? `CMYK Soft Proof ON (${_cmykProofState.profileName})`
+                : 'CMYK Soft Proof OFF');
+        }
+
+        async function handleToggleGamutWarning() {
+            await ensureCmykProfilesLoaded();
+            _cmykProofState.gamutWarning = !_cmykProofState.gamutWarning;
+            engine.gamutWarningEnabled = _cmykProofState.gamutWarning;
+            engine.render();
+            if (_cmykProofState.proofColors || _cmykProofState.gamutWarning) {
+                await applyCanvasCmykSoftProofIfActive();
+            }
+            engine.notifyStatus(_cmykProofState.gamutWarning ? 'CMYK Gamut Warning ON' : 'CMYK Gamut Warning OFF');
+        }
+
+        async function handleChooseCmykProfile() {
+            await ensureCmykProfilesLoaded();
+            const names = _cmykProofState.profiles.map((p, i) => `${i + 1}. ${p.name}`).join('\n');
+            const picked = window.prompt(`Select CMYK ICC Profile by number or name:\n${names}`, _cmykProofState.profileName);
+            if (!picked) return;
+            const num = parseInt(picked.trim(), 10);
+            const target = (!Number.isNaN(num) && num >= 1 && num <= _cmykProofState.profiles.length)
+                ? _cmykProofState.profiles[num - 1].id
+                : picked.trim();
+            if (typeof CMYKProofing !== 'undefined') CMYKProofing.selectProfile(_cmykProofState, target);
+            engine.proofProfile = _cmykProofState.profileName;
+            if (_cmykProofState.proofColors || _cmykProofState.gamutWarning) {
+                engine.render();
+                await applyCanvasCmykSoftProofIfActive();
+            }
+            engine.notifyStatus(`CMYK Proof Profile: ${_cmykProofState.profileName}`);
+        }
+
+        async function handleExportCMYK(format) {
+            if (!window.compositorRust || typeof window.compositorRust.exportCmyk !== 'function') {
+                engine.notifyStatus('CMYK export requires native Rust backend.');
+                return;
+            }
+            await ensureCmykProfilesLoaded();
+            const img = engine.ctx.getImageData(0, 0, engine.width, engine.height);
+            const tab = DocumentTabs.active;
+            const base = tab ? tab.title.replace(/\.[^.]+$/, '') : 'Compositor_Export';
+            const ext = format === 'jpeg' ? '.jpg' : (format === 'pdf' ? '.pdf' : '.tif');
+            const opts = CMYKProofing.buildExportOptions(format, {
+                rgba: img.data,
+                width: engine.width,
+                height: engine.height,
+                dpi: engine.resolution || 300,
+                quality: 92,
+                profileId: _cmykProofState.profileId,
+                defaultPath: `${base}_CMYK${ext}`
+            });
+            const res = await window.compositorRust.exportCmyk(opts);
+            if (res && res.success) engine.notifyStatus(`Exported CMYK ${format.toUpperCase()} (${_cmykProofState.profileName}).`);
+            else if (res && !res.canceled) engine.notifyStatus(`Couldn't export CMYK ${format.toUpperCase()}: ${res.error}`);
+        }
+
         async function handleExportTIFF() {
+            if (_cmykProofState.proofColors && window.compositorRust && window.compositorRust.exportCmyk) {
+                return handleExportCMYK('tiff');
+            }
             if (!window.electronAPI || !window.electronAPI.exportTIFF) return;
             const img = engine.ctx.getImageData(0, 0, engine.width, engine.height);
             const tab = DocumentTabs.active;
@@ -3789,6 +3905,10 @@
         }
 
         function handleExportJPEG() {
+            if (_cmykProofState.proofColors && window.compositorRust && window.compositorRust.exportCmyk) {
+                handleExportCMYK('jpeg');
+                return;
+            }
             const flatCanvas = document.createElement('canvas');
             flatCanvas.width = engine.width;
             flatCanvas.height = engine.height;

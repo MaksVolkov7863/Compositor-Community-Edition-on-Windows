@@ -1,11 +1,19 @@
 //! Project package (.comp v1–v25), PSD/PSB (composite & per-layer), Animated GIF, HEIC (WIC), and raster image serialization.
 
+pub mod cmyk;
 pub mod comp;
 pub mod gif_anim;
 pub mod heic;
 pub mod movie;
 pub mod psd;
 pub mod raster;
+
+pub use cmyk::{
+    apply_soft_proof_rgba, build_proof_lookups, builtin_generic_cmyk_profile_bytes, cmyk_to_rgba,
+    encode_jpeg_cmyk, encode_pdf_cmyk, encode_tiff_cmyk, list_cmyk_profiles, profile_description,
+    resolve_cmyk_profile_bytes, rgba_to_cmyk, CmykProfileInfo, CmykProofLookups,
+    BUILTIN_CMYK_PROFILE_ID, BUILTIN_CMYK_PROFILE_NAME, PROOF_LUT_DIMENSION,
+};
 
 pub use comp::{
     CompDimensions, CompDocument, CompGuide, CompLayerRecord, CompLayerTransform, CompManifest,
