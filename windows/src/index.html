@@ -50,7 +50,7 @@
                         <div class="dropdown-item" onclick="triggerAction('fill-background')">Fill Background<span class="shortcut">Ctrl+Del</span></div>
                         <div class="dropdown-item" onclick="triggerAction('content-aware-fill')">Content-Aware Fill…<span class="shortcut">Shift+F5</span></div>
                         <div class="dropdown-divider"></div>
-                        <div class="dropdown-item" onclick="triggerAction('command-palette')">Command Palette…<span class="shortcut">Ctrl+F</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('command-palette')">Command Palette…<span class="shortcut">Ctrl+K</span></div>
                         <div class="dropdown-item" onclick="triggerAction('keyboard-shortcuts')">Keyboard Shortcuts…</div>
                     </div>
                 </div>
@@ -354,6 +354,7 @@
     <!-- Status Bar -->
     <div class="status-bar">
         <span id="statusInfo">Compositor ready</span>
+        <span id="telemetryInfo" style="opacity:0.85;"></span>
         <span id="docInfo">1200 × 800 px | 100%</span>
     </div>
 
@@ -1454,6 +1455,7 @@
     <script src="ui/curves-dialog.js"></script>
     <script src="ui/grid-overlay.js"></script>
     <script src="ui/navigator-minimap.js"></script>
+    <script src="ui/command-registry.js"></script>
     <script src="ui/command-palette-ui.js"></script>
     <script src="ui/document-tabs.js"></script>
     <script>
@@ -3481,80 +3483,25 @@
             engine.notifyStatus('Exported JPEG.');
         }
 
-        // Global Keyboard Shortcuts (Photoshop standard)
+        // Global Keyboard Shortcuts (unified CommandRegistry, layout-independent, deduped against native menu)
         window.addEventListener('keydown', (e) => {
-            // Ignore keystrokes when typing inside inputs or editable surfaces
+            if (typeof CommandRegistry !== 'undefined' && CommandRegistry.isTypingTarget(e.target)) return;
             if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
 
-            const ctrl = e.ctrlKey || e.metaKey;
-            const shift = e.shiftKey;
-            const alt = e.altKey;
-            const code = e.code || '';
-            const letter = code.startsWith('Key') ? code.slice(3).toLowerCase() : e.key.toLowerCase();
+            if (typeof CommandRegistry !== 'undefined') {
+                const resolved = CommandRegistry.resolveKeyEvent(e);
+                if (resolved) {
+                    e.preventDefault();
+                    if (!CommandRegistry.shouldSuppressDuplicate(resolved, 'keydown')) {
+                        triggerAction(resolved);
+                    }
+                    return;
+                }
+            }
 
-            if (ctrl) {
-                if (code === 'BracketRight' || e.key === ']') {
-                    e.preventDefault();
-                    triggerAction('layer-bring-forward');
-                    return;
-                }
-                if (code === 'BracketLeft' || e.key === '[') {
-                    e.preventDefault();
-                    triggerAction('layer-send-backward');
-                    return;
-                }
-                switch (letter) {
-                    case 'z':
-                        e.preventDefault();
-                        if (shift) triggerAction('redo');
-                        else triggerAction('undo');
-                        break;
-                    case 'y':
-                        e.preventDefault();
-                        triggerAction('redo');
-                        break;
-                    case 'n': e.preventDefault(); triggerAction(shift ? 'new-layer' : 'new-canvas'); break;
-                    case 'o': e.preventDefault(); triggerAction('open-file'); break;
-                    case 's':
-                        e.preventDefault();
-                        if (shift && alt) triggerAction('export-jpeg');
-                        else triggerAction(shift ? 'save-as-project' : 'save-project');
-                        break;
-                    case 'a': e.preventDefault(); triggerAction(alt ? 'select-subject' : (shift ? 'filter-camera-raw' : 'select-all')); break;
-                    case 'f':
-                    case 'k':
-                        e.preventDefault();
-                        triggerAction('command-palette');
-                        break;
-                    case 'w': e.preventDefault(); triggerAction('close-tab'); break;
-                    case "'": e.preventDefault(); triggerAction('toggle-grid'); break;
-                    case 'd': e.preventDefault(); triggerAction('deselect'); break;
-                    case 't': e.preventDefault(); triggerAction('free-transform'); break;
-                    case 'j': e.preventDefault(); triggerAction('duplicate-layer'); break;
-                    case 'e': e.preventDefault(); triggerAction(shift ? 'export-png' : 'merge-layers'); break;
-                    case 'l': e.preventDefault(); triggerAction('filter-levels'); break;
-                    case 'm': e.preventDefault(); triggerAction('filter-curves'); break;
-                    case 'u': e.preventDefault(); triggerAction('filter-huesat'); break;
-                    case 'i':
-                        e.preventDefault();
-                        if (alt) triggerAction('image-size');
-                        else triggerAction(shift ? 'invert-selection' : 'filter-invert');
-                        break;
-                    case 'c': if (alt) { e.preventDefault(); triggerAction('canvas-size'); } break;
-                    case '0': e.preventDefault(); triggerAction('zoom-fit'); break;
-                    case '1': e.preventDefault(); triggerAction('zoom-100'); break;
-                    case '=': case '+': e.preventDefault(); triggerAction('zoom-in'); break;
-                    case '-': e.preventDefault(); triggerAction('zoom-out'); break;
-                    case 'r': e.preventDefault(); triggerAction('toggle-rulers'); break;
-                    case ';': e.preventDefault(); triggerAction('toggle-guides'); break;
-                    case 'g':
-                        e.preventDefault();
-                        if (alt) triggerAction('toggle-clipping-mask');
-                        else if (shift) triggerAction('ungroup-layers');
-                        else triggerAction('group-layers');
-                        break;
-                }
-            } else {
+            if (!(e.ctrlKey || e.metaKey || e.altKey)) {
+                const code = e.code || '';
+                const letter = code.startsWith('Key') ? code.slice(3).toLowerCase() : (e.key || '').toLowerCase();
                 switch (letter) {
                     case 'v': document.querySelector('[data-tool="move"]')?.click(); break;
                     case 'm': document.querySelector('[data-tool="marquee"]')?.click(); break;
@@ -3573,22 +3520,36 @@
                     case 'z': document.querySelector('[data-tool="zoom"]')?.click(); break;
                     case 'x': swapColors(); break;
                     case 'd': resetColors(); break;
-                    case 'delete':
-                    case 'backspace':
-                        e.preventDefault();
-                        triggerAction('delete-selection-or-layer');
-                        break;
                 }
             }
         });
 
-        // Listen to Electron IPC menu actions & configure Windows 11 titleBarOverlay
+        function refreshTelemetryBar() {
+            const el = document.getElementById('telemetryInfo');
+            if (el && typeof CommandRegistry !== 'undefined' && typeof engine !== 'undefined') {
+                el.textContent = CommandRegistry.formatRuntimeTelemetry(engine);
+            }
+        }
+        if (typeof engine !== 'undefined') {
+            const origNotifyUI = engine.onUIChange;
+            engine.onUIChange = function (...args) {
+                if (typeof origNotifyUI === 'function') origNotifyUI.apply(this, args);
+                refreshTelemetryBar();
+            };
+            refreshTelemetryBar();
+        }
+
+        // Listen to Electron / Tauri IPC menu actions & configure Windows 11 titleBarOverlay
         if (window.electronAPI) {
             if (navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible) {
                 document.body.classList.add('has-titlebar-overlay');
             }
             if (window.electronAPI.onMenuAction) {
-                window.electronAPI.onMenuAction((action, data) => triggerAction(action, data));
+                window.electronAPI.onMenuAction((action, data) => {
+                    if (typeof CommandRegistry === 'undefined' || !CommandRegistry.shouldSuppressDuplicate(action, 'menu')) {
+                        triggerAction(action, data);
+                    }
+                });
             }
         }
 

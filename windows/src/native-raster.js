@@ -11,7 +11,7 @@
     function describe(snapshot) {
         const planes = [];
         const groups = new Map(snapshot.layers.map(l => [l.id, l]));
-        let supported = true;
+        const reasons = new Set();
         const scene = [];
         for (const l of snapshot.layers) {
             function plane(tiles) {
@@ -36,17 +36,27 @@
             const offset = [l.x, l.y];
             const maskOffset = p?.origin ?? (p ? [p.x, p.y] : offset);
             const mode = modes.indexOf(l.blendMode);
-            if (pixels === null || l.rotation || l.flipX || l.flipY || l.isFilterLayer ||
-                l.adjustment || l.maskSourceId || l.movie || l.gif || mode < 0 ||
-                Object.values(l.effects || {}).some(f => f && f.enabled !== false) ||
-                p?.rotation || p?.flipX || p?.flipY ||
-                (p?.size && (p.size[0] !== l.width || p.size[1] !== l.height)) ||
-                !offset.every(Number.isInteger) || !Array.isArray(maskOffset) ||
-                !maskOffset.every(Number.isInteger)) supported = false;
+            if (pixels === null) reasons.add('empty');
+            if (l.rotation) reasons.add('rotation');
+            if (l.flipX || l.flipY) reasons.add('flip');
+            if (l.isFilterLayer) reasons.add('filterLayer');
+            if (l.adjustment) reasons.add('adjustment');
+            if (l.maskSourceId) reasons.add('clipping');
+            if (l.movie) reasons.add('movie');
+            if (l.gif) reasons.add('gif');
+            if (mode < 0) reasons.add('blendMode');
+            if (Object.values(l.effects || {}).some(f => f && f.enabled !== false)) reasons.add('effects');
+            if (p?.rotation || p?.flipX || p?.flipY || (p?.size && (p.size[0] !== l.width || p.size[1] !== l.height))) {
+                reasons.add('maskTransform');
+            }
+            if (!offset.every(Number.isInteger) || !Array.isArray(maskOffset) || !maskOffset.every(Number.isInteger)) {
+                reasons.add('fractionalOffset');
+            }
             scene.push({ pixels, mask: l.maskEnabled ? mask : null, offset,
                 mask_offset: maskOffset, mode, opacity: Math.max(0, Math.min(1, opacity)) });
         }
-        return { planes, scene: supported ? scene : null };
+        const reasonList = [...reasons];
+        return { planes, scene: reasonList.length === 0 ? scene : null, fallbackReason: reasonList.join(', ') || null };
     }
 
     class NativeRaster {
@@ -68,7 +78,11 @@
                 tile.width = tile.image.width;
                 tile.height = tile.image.height;
             }
-            const { planes, scene } = describe(snapshot);
+            const { planes, scene, fallbackReason } = describe(snapshot);
+            if (!scene) {
+                engine.renderBackend = null;
+                engine.renderFallbackReason = fallbackReason;
+            }
             const retain = history.map(s => s.revision).filter(n => n !== id);
             this.queue = this.queue.then(async () => {
                 if (this.closed) return;
@@ -95,6 +109,8 @@
                 }
             }).catch(error => {
                 this.known.clear();
+                engine.renderBackend = null;
+                engine.renderFallbackReason = 'ipc-error';
                 engine.notifyStatus('Native snapshot unavailable. Retaining local pixels. ' + error);
             });
         }
@@ -123,7 +139,11 @@
                 if (bytes.length !== width * height * 4 + 1) throw new Error('Invalid frame size');
                 engine.ctx.putImageData(new ImageData(bytes.subarray(0, -1), width, height), 0, 0);
                 engine.renderBackend = bytes.at(-1) ? 'Rust · wgpu' : 'Rust · CPU';
+                engine.renderFallbackReason = null;
+                engine.notifyUI?.();
             } catch (error) {
+                engine.renderBackend = null;
+                engine.renderFallbackReason = 'render-error';
                 engine.notifyStatus('Using canvas preview. ' + error);
             }
         }
