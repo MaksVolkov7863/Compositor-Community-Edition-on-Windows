@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; worker-src 'self' blob:">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; worker-src 'self' blob:">
     <title>Compositor</title>
     <link rel="stylesheet" href="app.css">
     <!-- JSZip for .comp project packaging, bundled with the app (works offline) -->
@@ -1742,18 +1742,24 @@
                 const thumb = document.createElement('img');
                 thumb.className = 'layer-thumbnail';
                 if (layer.canvas) {
-                    thumb.src = layer.canvas.toDataURL('image/png');
+                    const preview = document.createElement('canvas');
+                    const scale = Math.min(1, 72 / Math.max(layer.canvas.width, layer.canvas.height, 1));
+                    preview.width = Math.max(1, Math.round(layer.canvas.width * scale));
+                    preview.height = Math.max(1, Math.round(layer.canvas.height * scale));
+                    preview.getContext('2d').drawImage(layer.canvas, 0, 0, preview.width, preview.height);
+                    thumb.src = preview.toDataURL('image/png');
                 }
 
                 const info = document.createElement('div');
                 info.className = 'layer-info';
-                const fxTag = layer.isFilterLayer
-                    ? `<span style="background:#2563eb; color:#fff; font-size:10px; padding:1px 4px; border-radius:3px; margin-right:4px;">FX</span>`
-                    : '';
-                info.innerHTML = `
-                    <span class="layer-name">${fxTag}${layer.name}</span>
-                    <span class="layer-meta">${layer.isFilterLayer ? layer.filterLayerSettings?.kind || 'Filter' : layer.blendMode} | ${Math.round(layer.opacity * 100)}%</span>
-                `;
+                const name = document.createElement('span');
+                name.className = 'layer-name';
+                name.textContent = (layer.isFilterLayer ? 'FX · ' : '') + layer.name;
+                const meta = document.createElement('span');
+                meta.className = 'layer-meta';
+                const kind = layer.isFilterLayer ? layer.filterLayerSettings?.kind || 'Filter' : layer.blendMode;
+                meta.textContent = kind + ' | ' + Math.round(layer.opacity * 100) + '%';
+                info.append(name, meta);
 
                 item.appendChild(visBtn);
                 item.appendChild(thumb);
@@ -1777,7 +1783,6 @@
             if (!activeLayer) return;
             document.getElementById('blendModeSelect').value = activeLayer.blendMode;
             document.getElementById('layerOpacityInput').value = Math.round(activeLayer.opacity * 100);
-            renderLayerList(engine.layers);
         }
 
         function updateActiveLayerBlend(mode) {
@@ -2348,7 +2353,7 @@
                 row.innerHTML = `
                     <span style="min-width:64px; font-weight:600; font-size:12px;">Frame ${idx + 1}</span>
                     <label style="font-size:11px; display:flex; align-items:center; gap:4px;">Delay:
-                        <input type="number" min="10" max="10000" step="10" value="${frame.delayMs}" style="width:62px;" class="option-input"> ms
+                        <input type="number" min="10" max="10000" step="10" value="${Number(frame.delayMs) || 100}" style="width:62px;" class="option-input"> ms
                     </label>
                     <button class="btn btn-secondary" style="padding:2px 6px; font-size:11px;">↑</button>
                     <button class="btn btn-secondary" style="padding:2px 6px; font-size:11px;">↓</button>
@@ -2580,7 +2585,7 @@
             const schema = FILTER_LAYER_SCHEMAS[kind] || [];
             container.innerHTML = '';
             for (const f of schema) {
-                const val = existingParams && existingParams[f.key] !== undefined ? existingParams[f.key] : f.def;
+                const val = Number.isFinite(existingParams?.[f.key]) ? existingParams[f.key] : f.def;
                 const row = document.createElement('div');
                 row.className = 'form-row';
                 row.innerHTML = `
