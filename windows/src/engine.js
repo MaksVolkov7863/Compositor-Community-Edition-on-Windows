@@ -4985,6 +4985,16 @@ class CompositorEngine {
         return layer.gif;
     }
 
+    _syncNativeFrameForLayer(layer) {
+        if (!layer || !layer.canvas || !this.nativeRaster) return;
+        const snap = this.history && this.history[this.historyIndex];
+        if (!snap || !Array.isArray(snap.layers)) return;
+        const entry = snap.layers.find(l => l.id === layer.id);
+        if (!entry) return;
+        entry.tiles = snapshotTiles(layer.canvas, null);
+        this.nativeRaster.commit(this, snap);
+    }
+
     selectGifFrame(layer, index) {
         if (!layer || !layer.gif || !layer.ctx) return false;
         const frames = layer.gif.frames;
@@ -5000,6 +5010,7 @@ class CompositorEngine {
         const img = layer.ctx.createImageData(layer.width, layer.height);
         img.data.set(frames[idx].rgba);
         layer.ctx.putImageData(img, 0, 0);
+        this._syncNativeFrameForLayer(layer);
         this.render();
         return true;
     }
@@ -5120,6 +5131,7 @@ class CompositorEngine {
                 const img = layer.ctx.createImageData(layer.width, layer.height);
                 img.data.set(res.rgba);
                 layer.ctx.putImageData(img, 0, 0);
+                this._syncNativeFrameForLayer(layer);
                 this.render();
                 return true;
             }

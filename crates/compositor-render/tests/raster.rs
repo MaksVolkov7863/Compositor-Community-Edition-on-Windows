@@ -330,6 +330,155 @@ fn supports_8k_document_above_32m_pixels_via_shared_tiles_and_region_composite()
     assert_eq!(&patch[0..4], &[200, 200, 200, 200]);
 }
 
+#[test]
+fn compositor_renders_cached_layer_effects_and_filter_layers_natively() {
+    use compositor_render::effects::{GlowEffect, ShadowEffect, StrokeEffect};
+    use compositor_render::raster::{FilterLayerOp, LayerEffectsSpec};
+
+    let mut t = Timeline::default();
+    // 16x16 layer with an opaque 4x4 red square centered at (6..10, 6..10)
+    let (w, h) = (16usize, 16usize);
+    let mut layer_px = vec![0u8; w * h * 4];
+    for y in 6..10 {
+        for x in 6..10 {
+            let i = (y * w + x) * 4;
+            layer_px[i..i + 4].copy_from_slice(&[220, 40, 40, 255]);
+        }
+    }
+    // 16x16 mask covering only the left half (x < 8) for the Filter Layer
+    let mut mask_px = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..8 {
+            let i = (y * w + x) * 4;
+            mask_px[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&layer_px);
+    raw.extend_from_slice(&mask_px);
+
+    let fx = LayerEffectsSpec {
+        outer_glow: Some(GlowEffect {
+            size: 2.0,
+            red: 0.0,
+            green: 1.0,
+            blue: 0.0,
+            opacity: 1.0,
+            enabled: true,
+        }),
+        inner_glow: Some(GlowEffect {
+            size: 1.0,
+            red: 0.0,
+            green: 0.0,
+            blue: 1.0,
+            opacity: 0.5,
+            enabled: true,
+        }),
+        stroke: Some(StrokeEffect {
+            size: 1.0,
+            red: 1.0,
+            green: 1.0,
+            blue: 0.0,
+            opacity: 1.0,
+            inside: false,
+            enabled: true,
+        }),
+        drop_shadow: Some(ShadowEffect {
+            angle: 45.0,
+            distance: 2.0,
+            blur: 1.0,
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            opacity: 0.8,
+            enabled: true,
+        }),
+        ..LayerEffectsSpec::default()
+    };
+
+    t.commit(
+        Revision {
+            id: 1,
+            width: w as u32,
+            height: h as u32,
+            planes: vec![
+                Plane {
+                    width: w as u32,
+                    height: h as u32,
+                    tiles: vec![1],
+                },
+                Plane {
+                    width: w as u32,
+                    height: h as u32,
+                    tiles: vec![2],
+                },
+            ],
+            scene: Some(vec![
+                Layer {
+                    pixels: 0,
+                    opacity: 1.0,
+                    effects: Some(fx.clone()),
+                    ..Layer::default()
+                },
+                // Non-destructive Invert Filter Layer masked to left half (x < 8)
+                Layer {
+                    pixels: 0,
+                    mask: Some(1),
+                    opacity: 1.0,
+                    filter_op: Some(FilterLayerOp {
+                        kind: "invert".into(),
+                        params: serde_json::json!({}),
+                    }),
+                    ..Layer::default()
+                },
+            ]),
+            retain: vec![],
+            uploads: vec![(1, layer_px.len()), (2, mask_px.len())],
+        },
+        &raw,
+    )
+    .unwrap();
+
+    assert_eq!(t.effect_cache_len(), 1);
+    let snap = t.get(1).unwrap();
+    // restore() must still return ONLY the original user planes (not synthetic baked effect planes)
+    assert_eq!(snap.restore().len(), raw.len());
+
+    let (frame, _) = snap.composite(false).unwrap();
+    // Outer glow / stroke around (5, 7) (just outside the 6..10 square) must now have non-zero alpha!
+    let halo_idx = (7 * w + 5) * 4;
+    assert!(
+        frame[halo_idx + 3] > 0,
+        "Outer glow/stroke must expand beyond original opaque rect"
+    );
+    // Left half of square (x=7, y=7) was inverted by masked Filter Layer (low red, high cyan);
+    // right half of square (x=8, y=7) was NOT inverted (high red).
+    let left_sq = (7 * w + 7) * 4;
+    let right_sq = (7 * w + 8) * 4;
+    assert!(
+        frame[right_sq] > 120 && frame[left_sq] < 120,
+        "Masked Invert Filter Layer must invert left half only: left={:?} right={:?}",
+        &frame[left_sq..left_sq + 4],
+        &frame[right_sq..right_sq + 4]
+    );
+
+    // Updating scene with identical effects & tiles hits the effect cache (no new entry)
+    t.update_scene(
+        1,
+        2,
+        Some(vec![Layer {
+            pixels: 0,
+            opacity: 0.75,
+            effects: Some(fx),
+            ..Layer::default()
+        }]),
+        vec![1],
+    )
+    .unwrap();
+    assert_eq!(t.effect_cache_len(), 1);
+}
+
 #[cfg(feature = "gpu")]
 #[test]
 fn gpu_matches_cpu_for_all_blends() {

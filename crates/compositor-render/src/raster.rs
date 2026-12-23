@@ -1,12 +1,40 @@
 //! Native immutable raster revisions, Rust-owned COW plane mutations, and
 //! full CPU + band-sliced wgpu compositing (all 16 W3C blend modes, affine
-//! transforms, detached mask transforms, clipping masks, and 8K+ support).
-use crate::{blend::blend_pixel, tile::TILE_SIZE};
+//! transforms, detached mask transforms, clipping masks, cached layer effects,
+//! non-destructive filter/adjustment layers, and 8K+ support).
+use crate::{
+    blend::blend_pixel,
+    camera_raw::{apply_camera_raw, CameraRawSettings},
+    curves::CurvesSettings,
+    effects::{
+        apply_color_overlay, apply_drop_shadow, apply_fill_opacity, apply_inner_glow,
+        apply_inner_shadow, apply_outer_glow, apply_stroke, ColorOverlayEffect, GlowEffect,
+        ShadowEffect, StrokeEffect,
+    },
+    filters::{
+        adjust_brightness_contrast, apply_add_noise, apply_bloom_glow, apply_dither,
+        apply_exposure, apply_film_grain, apply_gaussian_blur, apply_hue_saturation, apply_levels,
+        apply_motion_blur, apply_scanlines, apply_sharpen, apply_vignette, invert, DitherMethod,
+        DitherPalette,
+    },
+    filters_v2::{
+        apply_black_and_white, apply_color_balance, apply_lens_correction, apply_pixelate,
+        apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
+        apply_rim_light, apply_tonal_contrast,
+    },
+    lens::{
+        apply_lens_effects, apply_volumetric_light, LensEffectsSettings, VolumetricLightSettings,
+    },
+    tile::TILE_SIZE,
+};
 use compositor_core::BlendMode;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+const MAX_EFFECT_CACHE_ENTRIES: usize = 64;
+const SYNTHETIC_TILE_ID_START: u64 = 1u64 << 62;
 
 pub const DEFAULT_MAX_POOL_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB across revisions
 pub const DEFAULT_MAX_REVISION_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB per revision (multi-layer 8K)
@@ -58,8 +86,81 @@ pub struct Plane {
     pub tiles: Vec<u64>,
 }
 
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerEffectsSpec {
+    #[serde(default)]
+    pub outer_glow: Option<GlowEffect>,
+    #[serde(default)]
+    pub inner_glow: Option<GlowEffect>,
+    #[serde(default)]
+    pub stroke: Option<StrokeEffect>,
+    #[serde(default)]
+    pub drop_shadow: Option<ShadowEffect>,
+    #[serde(default)]
+    pub inner_shadow: Option<ShadowEffect>,
+    #[serde(default)]
+    pub color_overlay: Option<ColorOverlayEffect>,
+    #[serde(default)]
+    pub fill_opacity: Option<f32>,
+}
+
+impl LayerEffectsSpec {
+    pub fn has_complex_effect(&self) -> bool {
+        self.outer_glow
+            .is_some_and(|e| e.enabled && e.size > 0.0 && e.opacity > 0.0)
+            || self
+                .inner_glow
+                .is_some_and(|e| e.enabled && e.size > 0.0 && e.opacity > 0.0)
+            || self
+                .stroke
+                .is_some_and(|e| e.enabled && e.size > 0.0 && e.opacity > 0.0)
+            || self
+                .drop_shadow
+                .is_some_and(|e| e.enabled && e.opacity > 0.0)
+            || self
+                .inner_shadow
+                .is_some_and(|e| e.enabled && e.opacity > 0.0)
+            || self
+                .fill_opacity
+                .is_some_and(|f| f.is_finite() && (f - 1.0).abs() > 1e-4)
+            || self
+                .color_overlay
+                .is_some_and(|e| e.enabled && e.opacity > 0.0)
+    }
+
+    pub fn outer_padding(&self) -> u32 {
+        let mut pad = 0.0f32;
+        if let Some(og) = self.outer_glow {
+            if og.enabled && og.opacity > 0.0 && og.size > 0.0 {
+                pad = pad.max(og.size * 3.0);
+            }
+        }
+        if let Some(st) = self.stroke {
+            if st.enabled && st.opacity > 0.0 && !st.inside && st.size > 0.0 {
+                pad = pad.max(st.size + 1.0);
+            }
+        }
+        if let Some(ds) = self.drop_shadow {
+            if ds.enabled && ds.opacity > 0.0 {
+                pad = pad.max(ds.distance.abs() + ds.blur * 3.0);
+            }
+        }
+        pad.ceil().clamp(0.0, 256.0) as u32
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterLayerOp {
+    pub kind: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Layer {
+    #[serde(default)]
     pub pixels: usize,
     #[serde(default)]
     pub mask: Option<usize>,
@@ -89,6 +190,10 @@ pub struct Layer {
     pub clip_to: Option<usize>,
     #[serde(default)]
     pub color_overlay: Option<[f32; 4]>,
+    #[serde(default)]
+    pub effects: Option<LayerEffectsSpec>,
+    #[serde(default)]
+    pub filter_op: Option<FilterLayerOp>,
 }
 
 fn default_opacity() -> f32 {
@@ -117,9 +222,17 @@ pub struct MutationSummary {
     pub next_tile_id: u64,
 }
 
+#[derive(Clone)]
+struct CachedEffectPlane {
+    plane: Plane,
+    tiles: Vec<(u64, Arc<[u8]>)>,
+    pad: u32,
+}
+
 struct Frame {
     spec: Revision,
     tiles: HashMap<u64, Arc<[u8]>>,
+    base_plane_count: usize,
 }
 
 pub struct Timeline {
@@ -127,6 +240,9 @@ pub struct Timeline {
     order: Vec<u64>,
     max_pool_bytes: u64,
     max_revision_bytes: u64,
+    effect_cache: HashMap<u64, CachedEffectPlane>,
+    effect_order: Vec<u64>,
+    next_synth_tile_id: u64,
 }
 
 impl Default for Timeline {
@@ -141,14 +257,23 @@ fn valid_size(w: u32, h: u32) -> bool {
 
 fn validate_scene(planes: &[Plane], scene: &[Layer]) -> Result<(), &'static str> {
     for (idx, layer) in scene.iter().enumerate() {
-        let p = planes.get(layer.pixels).ok_or("Missing plane")?;
+        let plane_dims = if layer.filter_op.is_some() {
+            None
+        } else {
+            let p = planes.get(layer.pixels).ok_or("Missing plane")?;
+            Some((p.width, p.height))
+        };
         if let Some(m) = layer.mask {
             let mask = planes.get(m).ok_or("Missing mask")?;
             if mask.width == 0 || mask.height == 0 {
                 return Err("Invalid mask dimensions");
             }
-            if layer.mask_size.is_none() && (mask.width, mask.height) != (p.width, p.height) {
-                return Err("Mask size mismatch");
+            if layer.mask_size.is_none() {
+                if let Some((pw, ph)) = plane_dims {
+                    if (mask.width, mask.height) != (pw, ph) {
+                        return Err("Mask size mismatch");
+                    }
+                }
             }
         }
         if let Some(sz) = layer.mask_size {
@@ -198,7 +323,161 @@ impl Timeline {
             order: Vec::new(),
             max_pool_bytes: max_pool_bytes.max(1024 * 1024),
             max_revision_bytes: max_revision_bytes.max(1024 * 1024),
+            effect_cache: HashMap::new(),
+            effect_order: Vec::new(),
+            next_synth_tile_id: SYNTHETIC_TILE_ID_START,
         }
+    }
+
+    pub fn effect_cache_len(&self) -> usize {
+        self.effect_cache.len()
+    }
+
+    fn hash_effect_key(plane: &Plane, fx: &LayerEffectsSpec) -> u64 {
+        // Deterministic FNV-1a 64-bit hash over plane geometry, tile IDs, and effect JSON.
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(&mut h, &plane.width.to_le_bytes());
+        mix(&mut h, &plane.height.to_le_bytes());
+        for &tid in &plane.tiles {
+            mix(&mut h, &tid.to_le_bytes());
+        }
+        if let Ok(json) = serde_json::to_vec(fx) {
+            mix(&mut h, &json);
+        }
+        h
+    }
+
+    fn bake_effects_into_frame(
+        &mut self,
+        spec: &mut Revision,
+        tiles: &mut HashMap<u64, Arc<[u8]>>,
+    ) {
+        let Some(mut scene) = spec.scene.take() else {
+            return;
+        };
+        for layer in &mut scene {
+            if layer.filter_op.is_some() {
+                continue;
+            }
+            let Some(ref fx) = layer.effects else {
+                continue;
+            };
+            if !fx.has_complex_effect() {
+                continue;
+            }
+            let Some(src_plane) = spec.planes.get(layer.pixels).cloned() else {
+                continue;
+            };
+            let key = Self::hash_effect_key(&src_plane, fx);
+            let cached = if let Some(hit) = self.effect_cache.get(&key).cloned() {
+                hit
+            } else {
+                let pad = fx.outer_padding();
+                let pw = src_plane.width as usize;
+                let ph = src_plane.height as usize;
+                let out_w = src_plane.width + pad * 2;
+                let out_h = src_plane.height + pad * 2;
+                let out_w_usize = out_w as usize;
+                let mut buf = vec![0u8; out_w_usize * out_h as usize * 4];
+                for (tid, tx, ty, tw, th) in src_plane.layout() {
+                    if let Some(tile) = tiles.get(&tid) {
+                        for row in 0..th {
+                            let dst_off =
+                                ((ty + row + pad as usize) * out_w_usize + (tx + pad as usize)) * 4;
+                            let src_off = row * tw * 4;
+                            buf[dst_off..dst_off + tw * 4]
+                                .copy_from_slice(&tile[src_off..src_off + tw * 4]);
+                        }
+                    }
+                }
+
+                // Render layer effects in canonical order using Rayon functions from `crate::effects`.
+                if let Some(ds) = fx.drop_shadow {
+                    apply_drop_shadow(&mut buf, out_w, out_h, &ds);
+                }
+                if let Some(og) = fx.outer_glow {
+                    apply_outer_glow(&mut buf, out_w, out_h, &og);
+                }
+                if let Some(st) = fx.stroke {
+                    apply_stroke(&mut buf, out_w, out_h, &st);
+                }
+                if let Some(is) = fx.inner_shadow {
+                    apply_inner_shadow(&mut buf, out_w, out_h, &is);
+                }
+                if let Some(ig) = fx.inner_glow {
+                    apply_inner_glow(&mut buf, out_w, out_h, &ig);
+                }
+                if let Some(co) = fx.color_overlay {
+                    apply_color_overlay(&mut buf, &co);
+                }
+                if let Some(fill_op) = fx.fill_opacity {
+                    apply_fill_opacity(&mut buf, fill_op);
+                }
+                let _ = (pw, ph);
+
+                // Tile the baked effect plane for standard CPU + WGSL compositing.
+                let cols = out_w_usize.div_ceil(TILE_SIZE);
+                let rows = (out_h as usize).div_ceil(TILE_SIZE);
+                let mut synth_ids = Vec::with_capacity(cols * rows);
+                let mut synth_tiles = Vec::with_capacity(cols * rows);
+                for ty in 0..rows {
+                    let y0 = ty * TILE_SIZE;
+                    let th = (out_h as usize - y0).min(TILE_SIZE);
+                    for tx in 0..cols {
+                        let x0 = tx * TILE_SIZE;
+                        let tw = (out_w_usize - x0).min(TILE_SIZE);
+                        let mut tile_bytes = Vec::with_capacity(tw * th * 4);
+                        for row in 0..th {
+                            let start = ((y0 + row) * out_w_usize + x0) * 4;
+                            tile_bytes.extend_from_slice(&buf[start..start + tw * 4]);
+                        }
+                        let tid = self.next_synth_tile_id;
+                        self.next_synth_tile_id = self
+                            .next_synth_tile_id
+                            .wrapping_add(1)
+                            .max(SYNTHETIC_TILE_ID_START);
+                        synth_ids.push(tid);
+                        synth_tiles.push((tid, Arc::<[u8]>::from(tile_bytes)));
+                    }
+                }
+                let entry = CachedEffectPlane {
+                    plane: Plane {
+                        width: out_w,
+                        height: out_h,
+                        tiles: synth_ids,
+                    },
+                    tiles: synth_tiles,
+                    pad,
+                };
+                if self.effect_cache.len() >= MAX_EFFECT_CACHE_ENTRIES {
+                    if let Some(oldest) = self.effect_order.first().copied() {
+                        self.effect_order.remove(0);
+                        self.effect_cache.remove(&oldest);
+                    }
+                }
+                self.effect_cache.insert(key, entry.clone());
+                self.effect_order.push(key);
+                entry
+            };
+
+            let synth_plane_idx = spec.planes.len();
+            spec.planes.push(cached.plane);
+            for (tid, arc) in cached.tiles {
+                tiles.insert(tid, arc);
+            }
+            layer.pixels = synth_plane_idx;
+            layer.offset[0] -= cached.pad as f32;
+            layer.offset[1] -= cached.pad as f32;
+            layer.color_overlay = None;
+            layer.effects = None;
+        }
+        spec.scene = Some(scene);
     }
 
     pub fn memory_bytes(&self) -> u64 {
@@ -229,7 +508,8 @@ impl Timeline {
         }
     }
 
-    fn insert_frame(&mut self, retain: &[u64], frame: Frame) {
+    fn insert_frame(&mut self, retain: &[u64], mut frame: Frame) {
+        self.bake_effects_into_frame(&mut frame.spec, &mut frame.tiles);
         let id = frame.spec.id;
         self.frames.retain(|existing, _| retain.contains(existing));
         self.order.retain(|existing| retain.contains(existing));
@@ -290,7 +570,15 @@ impl Timeline {
             validate_scene(&spec.planes, scene)?;
         }
         let retain = spec.retain.clone();
-        self.insert_frame(&retain, Frame { spec, tiles });
+        let base_plane_count = spec.planes.len();
+        self.insert_frame(
+            &retain,
+            Frame {
+                spec,
+                tiles,
+                base_plane_count,
+            },
+        );
         Ok(())
     }
 
@@ -311,20 +599,29 @@ impl Timeline {
             .get(&base_id)
             .cloned()
             .ok_or("Base revision unavailable")?;
+        let base_planes = base.spec.planes[..base.base_plane_count].to_vec();
         if let Some(ref s) = scene {
-            validate_scene(&base.spec.planes, s)?;
+            validate_scene(&base_planes, s)?;
         }
         let spec = Revision {
             id: new_id,
             width: base.spec.width,
             height: base.spec.height,
-            planes: base.spec.planes.clone(),
+            planes: base_planes,
             scene,
             retain: retain.clone(),
             uploads: Vec::new(),
         };
         let tiles = base.tiles.clone();
-        self.insert_frame(&retain, Frame { spec, tiles });
+        let base_plane_count = base.base_plane_count;
+        self.insert_frame(
+            &retain,
+            Frame {
+                spec,
+                tiles,
+                base_plane_count,
+            },
+        );
         Ok(())
     }
 
@@ -397,16 +694,17 @@ impl Timeline {
             }
         }
 
-        let mut new_planes = base.spec.planes.clone();
+        let mut new_planes = base.spec.planes[..base.base_plane_count].to_vec();
         new_planes[plane_index].tiles = new_tile_ids.clone();
 
-        // Prune tiles no longer referenced by any plane in the new revision.
+        // Prune tiles no longer referenced by any base plane in the new revision.
         let referenced: HashSet<u64> = new_planes
             .iter()
             .flat_map(|p| p.tiles.iter().copied())
             .collect();
         new_tiles.retain(|id, _| referenced.contains(id));
 
+        let base_plane_count = new_planes.len();
         let spec = Revision {
             id: new_id,
             width: base.spec.width,
@@ -421,6 +719,7 @@ impl Timeline {
             Frame {
                 spec,
                 tiles: new_tiles,
+                base_plane_count,
             },
         );
         Ok(MutationSummary {
@@ -513,7 +812,7 @@ impl Snapshot {
 
     pub fn restore(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for p in &self.0.spec.planes {
+        for p in &self.0.spec.planes[..self.0.base_plane_count] {
             for id in &p.tiles {
                 out.extend_from_slice(&self.0.tiles[id]);
             }
@@ -602,7 +901,10 @@ impl Snapshot {
         scene
             .iter()
             .map(|l| {
-                let p = &spec.planes[l.pixels];
+                let (pw, ph) = spec
+                    .planes
+                    .get(l.pixels)
+                    .map_or((0.0, 0.0), |p| (p.width as f32, p.height as f32));
                 let rad = -l.rotation_deg.to_radians();
                 let (sin_inv, cos_inv) = rad.sin_cos();
                 let bilinear = l.rotation_deg.abs() > 1e-4
@@ -628,8 +930,8 @@ impl Snapshot {
                 PreparedLayer {
                     pixels: l.pixels,
                     mask: l.mask,
-                    w: p.width as f32,
-                    h: p.height as f32,
+                    w: pw,
+                    h: ph,
                     ox: l.offset[0],
                     oy: l.offset[1],
                     cos_inv,
@@ -725,41 +1027,63 @@ impl Snapshot {
         (src, mask_cov)
     }
 
-    pub fn composite(&self, allow_gpu: bool) -> Option<(Vec<u8>, bool)> {
-        let spec = &self.0.spec;
-        self.composite_region(0, 0, spec.width, spec.height, allow_gpu)
+    #[inline(always)]
+    fn sample_mask_cov(&self, l: &PreparedLayer, doc_x: i32, doc_y: i32) -> f32 {
+        let Some(m) = l.mask else {
+            return 1.0;
+        };
+        if !l.m_bilinear {
+            let mut mx = doc_x - l.mox.round() as i32;
+            let mut my = doc_y - l.moy.round() as i32;
+            if l.m_flip_x {
+                mx = l.mw as i32 - 1 - mx;
+            }
+            if l.m_flip_y {
+                my = l.mh as i32 - 1 - my;
+            }
+            self.pixel(m, mx, my)[3] as f32 / 255.0
+        } else {
+            let target_w = l.mw / l.msx.max(1e-6);
+            let target_h = l.mh / l.msy.max(1e-6);
+            let (mu, mv) = transform_to_local(
+                doc_x as f32 + 0.5,
+                doc_y as f32 + 0.5,
+                LocalTransform {
+                    ox: l.mox,
+                    oy: l.moy,
+                    w: target_w,
+                    h: target_h,
+                    cos_inv: l.m_cos_inv,
+                    sin_inv: l.m_sin_inv,
+                    flip_x: l.m_flip_x,
+                    flip_y: l.m_flip_y,
+                },
+            );
+            self.sample_bilinear(m, mu * l.msx, mv * l.msy)[3] as f32 / 255.0
+        }
     }
 
-    pub fn composite_region(
+    fn composite_cpu_layers(
         &self,
+        frame: &mut [u8],
+        prepared: &[PreparedLayer],
+        range: std::ops::Range<usize>,
         rx: i32,
         ry: i32,
         rw: u32,
-        rh: u32,
-        allow_gpu: bool,
-    ) -> Option<(Vec<u8>, bool)> {
-        let spec = &self.0.spec;
-        let scene = spec.scene.as_ref()?;
-        if rw == 0 || rh == 0 {
-            return Some((Vec::new(), false));
+    ) {
+        if range.is_empty() {
+            return;
         }
-        #[cfg(feature = "gpu")]
-        if allow_gpu {
-            if let Some(frame) = self.gpu_region_banded(scene, rx, ry, rw, rh) {
-                return Some((frame, true));
-            }
-        }
-        let _ = allow_gpu;
-        let prepared = self.prepare_layers(scene);
         let rw_usize = rw as usize;
-        let mut frame = vec![0u8; rw_usize * rh as usize * 4];
         frame
             .par_chunks_exact_mut(4)
             .enumerate()
             .for_each(|(i, dst)| {
                 let doc_x = rx + (i % rw_usize) as i32;
                 let doc_y = ry + (i / rw_usize) as i32;
-                for (layer_idx, l) in prepared.iter().enumerate() {
+                for layer_idx in range.clone() {
+                    let l = &prepared[layer_idx];
                     let (mut src, mask_cov) = self.sample_prepared(l, doc_x, doc_y);
                     if src[3] == 0 || mask_cov <= 0.0 {
                         continue;
@@ -799,7 +1123,112 @@ impl Snapshot {
                     blend_pixel(dst, &src, mask_cov * clip_cov * l.opacity, l.mode);
                 }
             });
-        Some((frame, false))
+    }
+
+    pub fn composite(&self, allow_gpu: bool) -> Option<(Vec<u8>, bool)> {
+        let spec = &self.0.spec;
+        self.composite_region(0, 0, spec.width, spec.height, allow_gpu)
+    }
+
+    pub fn composite_region(
+        &self,
+        rx: i32,
+        ry: i32,
+        rw: u32,
+        rh: u32,
+        allow_gpu: bool,
+    ) -> Option<(Vec<u8>, bool)> {
+        let spec = &self.0.spec;
+        let scene = spec.scene.as_ref()?;
+        if rw == 0 || rh == 0 {
+            return Some((Vec::new(), false));
+        }
+
+        let has_filter_layers = scene.iter().any(|l| l.filter_op.is_some());
+        if !has_filter_layers {
+            #[cfg(feature = "gpu")]
+            if allow_gpu {
+                if let Some(frame) = self.gpu_region_banded(scene, rx, ry, rw, rh) {
+                    return Some((frame, true));
+                }
+            }
+            let _ = allow_gpu;
+            let prepared = self.prepare_layers(scene);
+            let mut frame = vec![0u8; rw as usize * rh as usize * 4];
+            self.composite_cpu_layers(&mut frame, &prepared, 0..prepared.len(), rx, ry, rw);
+            return Some((frame, false));
+        }
+
+        // Segmented native compositing when non-destructive Filter / Adjustment Layers are present:
+        // initial normal layer run uses GPU when available, each Filter/Adjustment Layer executes
+        // directly in Rayon Rust with mask + opacity, and upper layers composite cleanly on top.
+        let prepared = self.prepare_layers(scene);
+        let mut frame = vec![0u8; rw as usize * rh as usize * 4];
+        let mut used_gpu = false;
+        let mut seg_start = 0usize;
+        let mut first_segment = true;
+
+        for (idx, layer) in scene.iter().enumerate() {
+            let Some(ref filter_op) = layer.filter_op else {
+                continue;
+            };
+            if seg_start < idx {
+                let mut segment_done_gpu = false;
+                #[cfg(feature = "gpu")]
+                if allow_gpu && first_segment {
+                    if let Some(gpu_frame) =
+                        self.gpu_region_banded(&scene[seg_start..idx], rx, ry, rw, rh)
+                    {
+                        frame = gpu_frame;
+                        used_gpu = true;
+                        segment_done_gpu = true;
+                    }
+                }
+                if !segment_done_gpu {
+                    self.composite_cpu_layers(&mut frame, &prepared, seg_start..idx, rx, ry, rw);
+                }
+            }
+            first_segment = false;
+
+            let op_alpha = layer.opacity.clamp(0.0, 1.0);
+            if op_alpha > 0.0 {
+                let mut filtered = frame.clone();
+                apply_filter_layer_op(&mut filtered, rw, rh, filter_op);
+                let prep = &prepared[idx];
+                let rw_usize = rw as usize;
+                frame
+                    .par_chunks_exact_mut(4)
+                    .zip(filtered.par_chunks_exact(4))
+                    .enumerate()
+                    .for_each(|(i, (dst, flt))| {
+                        let doc_x = rx + (i % rw_usize) as i32;
+                        let doc_y = ry + (i / rw_usize) as i32;
+                        let m = self.sample_mask_cov(prep, doc_x, doc_y);
+                        let a = op_alpha * m;
+                        if a <= 0.0 {
+                            return;
+                        }
+                        if a >= 0.9999 {
+                            dst.copy_from_slice(flt);
+                        } else {
+                            for c in 0..4 {
+                                dst[c] = (dst[c] as f32 + (flt[c] as f32 - dst[c] as f32) * a)
+                                    .round()
+                                    .clamp(0.0, 255.0)
+                                    as u8;
+                            }
+                        }
+                    });
+            }
+            seg_start = idx + 1;
+        }
+
+        if seg_start < scene.len() {
+            self.composite_cpu_layers(&mut frame, &prepared, seg_start..scene.len(), rx, ry, rw);
+        }
+
+        let _ = allow_gpu;
+        Some((frame, used_gpu))
     }
 
     #[cfg(feature = "gpu")]
@@ -1046,5 +1475,270 @@ impl Snapshot {
             }
         }
         Some(packed)
+    }
+}
+
+fn param_f32(params: &serde_json::Value, key: &str, default: f32) -> f32 {
+    params
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .map_or(default, |v| v as f32)
+}
+
+fn param_bool(params: &serde_json::Value, key: &str, default: bool) -> bool {
+    params
+        .get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(default)
+}
+
+fn param_vec3(params: &serde_json::Value, key: &str, default: [f32; 3]) -> [f32; 3] {
+    let Some(arr) = params.get(key).and_then(serde_json::Value::as_array) else {
+        return default;
+    };
+    if arr.len() < 3 {
+        return default;
+    }
+    [
+        arr[0].as_f64().unwrap_or(f64::from(default[0])) as f32,
+        arr[1].as_f64().unwrap_or(f64::from(default[1])) as f32,
+        arr[2].as_f64().unwrap_or(f64::from(default[2])) as f32,
+    ]
+}
+
+/// Applies a non-destructive Filter Layer or Adjustment Layer operation in-place on `buf`.
+pub fn apply_filter_layer_op(buf: &mut [u8], width: u32, height: u32, op: &FilterLayerOp) {
+    let kind = op.kind.to_ascii_lowercase().replace(['_', ' '], "-");
+    let p = &op.params;
+    match kind.as_str() {
+        "gaussian-blur" | "blur" => {
+            apply_gaussian_blur(
+                buf,
+                width,
+                height,
+                param_f32(p, "radius", 8.0),
+                param_bool(p, "preserveTransparency", false),
+            );
+        }
+        "motion-blur" => {
+            apply_motion_blur(
+                buf,
+                width,
+                height,
+                param_f32(p, "angle", 0.0),
+                param_f32(p, "distance", 12.0),
+            );
+        }
+        "progressive-blur" => {
+            apply_progressive_blur(
+                buf,
+                width,
+                height,
+                param_f32(p, "fromRadius", 0.0),
+                param_f32(p, "toRadius", 16.0),
+                param_f32(p, "startX", 0.5),
+                param_f32(p, "startY", 0.0),
+                param_f32(p, "endX", 0.5),
+                param_f32(p, "endY", 1.0),
+                param_bool(p, "radial", false),
+                param_bool(p, "inverted", false),
+            );
+        }
+        "pixelate" => apply_pixelate(buf, width, height, param_f32(p, "cellSize", 8.0)),
+        "rgb-split" => apply_rgb_split(
+            buf,
+            width,
+            height,
+            param_f32(p, "distance", 8.0),
+            param_f32(p, "angle", 0.0),
+            param_bool(p, "radial", false),
+            param_f32(p, "cx", 0.5),
+            param_f32(p, "cy", 0.5),
+            param_f32(p, "reach", 1.0),
+        ),
+        "tonal-contrast" => apply_tonal_contrast(
+            buf,
+            width,
+            height,
+            param_f32(p, "amount", 0.5),
+            param_f32(p, "radius", 8.0),
+            param_f32(p, "shadows", 1.0),
+            param_f32(p, "midtones", 1.0),
+            param_f32(p, "highlights", 1.0),
+        ),
+        "reduce-noise" => apply_reduce_noise(
+            buf,
+            width,
+            height,
+            param_f32(p, "strength", 0.5),
+            param_f32(p, "details", 0.3),
+            param_f32(p, "color", 0.5),
+        ),
+        "add-noise" => apply_add_noise(
+            buf,
+            param_f32(p, "amount", 15.0),
+            p.get("seed")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0x1234_5678),
+        ),
+        "film-grain" | "grain" => apply_film_grain(
+            buf,
+            width,
+            height,
+            param_f32(p, "amount", 25.0),
+            param_f32(p, "size", 2.0),
+            param_f32(p, "roughness", 0.5),
+        ),
+        "retro-print" => apply_retro_print(
+            buf,
+            width,
+            height,
+            param_f32(p, "dotSize", 6.0),
+            param_f32(p, "inkWear", 0.2),
+            param_f32(p, "grain", 0.15),
+            param_f32(p, "glow", 0.1),
+        ),
+        "volumetric-light" => {
+            let settings: VolumetricLightSettings =
+                serde_json::from_value(p.clone()).unwrap_or_default();
+            apply_volumetric_light(buf, width, height, &settings);
+        }
+        "lens-effects" => {
+            let settings: LensEffectsSettings =
+                serde_json::from_value(p.clone()).unwrap_or_default();
+            apply_lens_effects(buf, width, height, &settings);
+        }
+        "lens-correction" => apply_lens_correction(
+            buf,
+            width,
+            height,
+            param_f32(p, "distortion", 0.0),
+            param_f32(p, "chromatic", 0.0),
+            param_f32(p, "vignette", 0.0),
+        ),
+        "rim-light" => {
+            let color = param_vec3(p, "color", [255.0, 240.0, 220.0]);
+            apply_rim_light(
+                buf,
+                width,
+                height,
+                param_f32(p, "angleDeg", 0.0),
+                param_f32(p, "widthPx", 8.0),
+                param_f32(p, "intensity", 65.0),
+                [
+                    color[0].clamp(0.0, 255.0) as u8,
+                    color[1].clamp(0.0, 255.0) as u8,
+                    color[2].clamp(0.0, 255.0) as u8,
+                ],
+            );
+        }
+        "exposure" => apply_exposure(
+            buf,
+            param_f32(p, "exposure", 0.0),
+            param_f32(p, "offset", 0.0),
+            param_f32(p, "gamma", 1.0),
+        ),
+        "levels" => apply_levels(
+            buf,
+            param_f32(p, "blackPoint", param_f32(p, "black", 0.0)),
+            param_f32(p, "gamma", 1.0),
+            param_f32(p, "whitePoint", param_f32(p, "white", 255.0)),
+            param_f32(p, "outBlack", param_f32(p, "outputBlack", 0.0)),
+            param_f32(p, "outWhite", param_f32(p, "outputWhite", 255.0)),
+        ),
+        "curves" => {
+            if let Ok(settings) = serde_json::from_value::<CurvesSettings>(p.clone()) {
+                settings.apply_to_rgba(buf);
+            }
+        }
+        "hue-saturation" | "huesat" | "hue/saturation" => apply_hue_saturation(
+            buf,
+            param_f32(p, "hueShift", param_f32(p, "hue", 0.0)),
+            param_f32(p, "satShift", param_f32(p, "saturation", 0.0)),
+            param_f32(p, "lightShift", param_f32(p, "lightness", 0.0)),
+        ),
+        "invert" => invert(buf),
+        "brightness-contrast" => adjust_brightness_contrast(
+            buf,
+            param_f32(p, "brightness", 0.0),
+            param_f32(p, "contrast", 0.0),
+        ),
+        "camera-raw" => {
+            let settings: CameraRawSettings = serde_json::from_value(p.clone()).unwrap_or_default();
+            apply_camera_raw(buf, &settings);
+        }
+        "vignette" => apply_vignette(
+            buf,
+            width,
+            height,
+            param_f32(p, "amount", 0.5),
+            param_f32(p, "radius", 0.7),
+            param_f32(p, "roundness", 1.0),
+        ),
+        "sharpen" => apply_sharpen(buf, width, height, param_f32(p, "amount", 0.5)),
+        "bloom-glow" | "bloom" | "glow" => apply_bloom_glow(
+            buf,
+            param_f32(p, "threshold", 0.75),
+            param_f32(p, "intensity", 0.5),
+        ),
+        "scanlines" => apply_scanlines(
+            buf,
+            width,
+            height,
+            param_f32(p, "spacing", 4.0).max(1.0) as usize,
+            param_f32(p, "lineWidth", 1.0).max(1.0) as usize,
+            param_f32(p, "intensity", 0.5),
+            param_bool(p, "horizontal", true),
+            param_f32(p, "glow", 0.0),
+            param_f32(p, "blackLevel", 0.0),
+        ),
+        "dither" => {
+            let method = match p
+                .get("method")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("bayer4")
+            {
+                "bayer2" => DitherMethod::Bayer2,
+                "bayer8" => DitherMethod::Bayer8,
+                "floyd" | "floyd-steinberg" => DitherMethod::FloydSteinberg,
+                "atkinson" => DitherMethod::Atkinson,
+                _ => DitherMethod::Bayer4,
+            };
+            let palette = match p
+                .get("palette")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("mono")
+            {
+                "rgb" | "color" | "color4" => DitherPalette::Color4,
+                "gray2" | "gray4" => DitherPalette::Gray2,
+                _ => DitherPalette::Mono,
+            };
+            apply_dither(
+                buf,
+                width,
+                height,
+                method,
+                palette,
+                param_f32(p, "spread", 64.0),
+                param_f32(p, "chunky", 1.0).max(1.0) as usize,
+            );
+        }
+        "black-and-white" | "black-&-white" | "bw" => apply_black_and_white(
+            buf,
+            param_f32(p, "reds", 40.0),
+            param_f32(p, "yellows", 60.0),
+            param_f32(p, "greens", 40.0),
+            param_f32(p, "cyans", 60.0),
+            param_f32(p, "blues", 20.0),
+            param_f32(p, "magentas", 80.0),
+        ),
+        "color-balance" => apply_color_balance(
+            buf,
+            param_vec3(p, "shadows", [0.0, 0.0, 0.0]),
+            param_vec3(p, "midtones", [0.0, 0.0, 0.0]),
+            param_vec3(p, "highlights", [0.0, 0.0, 0.0]),
+            param_bool(p, "preserveLuminosity", true),
+        ),
+        _ => {}
     }
 }

@@ -9,10 +9,10 @@ description = "Parallel rendering pipeline, Porter-Duff/Photoshop blending, COW 
 compositor-core = { path = "../compositor-core" }
 rayon = "1.10"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 
 [dev-dependencies]
 approx = "0.5"
-serde_json = "1.0"
 
 [features]
 gpu = ["dep:wgpu", "dep:pollster"]

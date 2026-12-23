@@ -121,4 +121,97 @@ describe('P4 Rust Document Ownership & Full Native Render Pipeline (R1-R5)', () 
 
         await engine.nativeRaster.close();
     });
+
+    test('Block B: effects, filter layers, adjustment layers, GIF and movie frames run natively with fallbackReason === null', () => {
+        const snapshot = {
+            width: 64,
+            height: 64,
+            layers: [
+                {
+                    id: 'fx-layer',
+                    width: 64,
+                    height: 64,
+                    x: 0,
+                    y: 0,
+                    visible: true,
+                    opacity: 1,
+                    blendMode: 'Normal',
+                    effects: {
+                        outerGlow: { enabled: true, size: 8, red: 1, green: 0.5, blue: 0, opacity: 0.8 },
+                        innerGlow: { enabled: true, size: 4, red: 0, green: 0.8, blue: 1, opacity: 0.6 },
+                        stroke: { enabled: true, size: 2, red: 1, green: 1, blue: 1, opacity: 1, inside: false },
+                        dropShadow: { enabled: true, angle: 90, distance: 4, blur: 6, red: 0, green: 0, blue: 0, opacity: 0.7 }
+                    },
+                    tiles: [{ key: 10, bytes: 64 * 64 * 4 }],
+                    maskTiles: []
+                },
+                {
+                    id: 'gif-layer',
+                    width: 64,
+                    height: 64,
+                    x: 0,
+                    y: 0,
+                    visible: true,
+                    opacity: 1,
+                    blendMode: 'Normal',
+                    gif: { activeFrame: 0, loopCount: 0, frames: [{ delayMs: 100 }] },
+                    tiles: [{ key: 11, bytes: 64 * 64 * 4 }],
+                    maskTiles: []
+                },
+                {
+                    id: 'movie-layer',
+                    width: 64,
+                    height: 64,
+                    x: 0,
+                    y: 0,
+                    visible: true,
+                    opacity: 1,
+                    blendMode: 'Normal',
+                    movie: { sourcePath: 'clip.mp4', currentTimeSec: 1.5, durationSec: 10 },
+                    tiles: [{ key: 12, bytes: 64 * 64 * 4 }],
+                    maskTiles: []
+                },
+                {
+                    id: 'filter-layer',
+                    width: 64,
+                    height: 64,
+                    x: 0,
+                    y: 0,
+                    visible: true,
+                    opacity: 0.85,
+                    blendMode: 'Normal',
+                    isFilterLayer: true,
+                    filterLayerSettings: { kind: 'gaussian-blur', params: { radius: 6 } },
+                    tiles: [],
+                    maskTiles: [{ key: 13, bytes: 64 * 64 * 4 }],
+                    maskEnabled: true
+                },
+                {
+                    id: 'adj-layer',
+                    width: 64,
+                    height: 64,
+                    x: 0,
+                    y: 0,
+                    visible: true,
+                    opacity: 1,
+                    blendMode: 'Normal',
+                    adjustment: { kind: 'levels', blackPoint: 10, gamma: 1.2, whitePoint: 245 },
+                    tiles: [],
+                    maskTiles: []
+                }
+            ]
+        };
+
+        const { scene, fallbackReason } = NativeRaster.describe(snapshot);
+        assert.equal(fallbackReason, null);
+        assert.ok(Array.isArray(scene));
+        assert.equal(scene.length, 5);
+        assert.ok(scene[0].effects.outerGlow);
+        assert.ok(scene[0].effects.innerGlow);
+        assert.ok(scene[0].effects.stroke);
+        assert.ok(scene[0].effects.dropShadow);
+        assert.equal(scene[3].filter_op.kind, 'gaussian-blur');
+        assert.equal(scene[3].filter_op.params.radius, 6);
+        assert.equal(scene[4].filter_op.kind, 'levels');
+    });
 });

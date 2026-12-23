@@ -80,14 +80,18 @@ test('failed uploads retain the local undo snapshot and stale seeks cannot repla
     assert.equal(e.getActiveLayer().opacity, 1);
 });
 
-test('rotated layers render natively while unsupported outer glow falls back cleanly', async () => {
+test('rotated layers and outer glow render natively while unknown blend mode falls back cleanly', async () => {
     const {e, save, commits} = setup();
     e.getActiveLayer().rotation = 90;
     await save('rotate');
     assert.ok(Array.isArray(commits[0].scene));
     assert.equal(commits[0].scene[0].rotation_deg, 90);
     e.getActiveLayer().rotation = 0;
-    e.getActiveLayer().effects = { outerGlow: { enabled: true } };
+    e.getActiveLayer().effects = { outerGlow: { enabled: true, size: 4, opacity: 0.8 } };
     await save('effect');
-    assert.equal(commits[1].scene, null);
+    assert.ok(Array.isArray(commits[1].scene));
+    assert.ok(commits[1].scene[0].effects.outerGlow);
+    e.getActiveLayer().blendMode = 'UnsupportedCustomBlend';
+    await save('unsupported-blend');
+    assert.equal(commits[2].scene, null);
 });

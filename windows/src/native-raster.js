@@ -13,24 +13,113 @@
         return snapshot.layers.flatMap(layer => layer.tiles.concat(layer.maskTiles));
     }
 
-    function unsupportedEffectsOf(effects) {
-        if (!effects || typeof effects !== 'object') return { unsupported: false, colorOverlay: null };
-        let unsupported = false;
+    function effectsOf(effects, fillOpacity) {
         let colorOverlay = null;
-        for (const [name, cfg] of Object.entries(effects)) {
-            if (!cfg || cfg.enabled === false) continue;
-            if (name === 'colorOverlay' && (!cfg.blendMode || cfg.blendMode === 'Normal')) {
-                colorOverlay = [
-                    cfg.red !== undefined ? Number(cfg.red) : 1.0,
-                    cfg.green !== undefined ? Number(cfg.green) : 0.0,
-                    cfg.blue !== undefined ? Number(cfg.blue) : 0.0,
-                    cfg.opacity !== undefined ? Number(cfg.opacity) : 1.0
-                ];
-            } else {
-                unsupported = true;
+        let complex = null;
+        const hasFillOpacity = fillOpacity !== undefined && fillOpacity !== null && Math.abs(Number(fillOpacity) - 1.0) > 1e-4;
+        if (effects && typeof effects === 'object') {
+            for (const [name, cfg] of Object.entries(effects)) {
+                if (!cfg || cfg.enabled === false) continue;
+                if (name === 'colorOverlay' && (!cfg.blendMode || cfg.blendMode === 'Normal')) {
+                    colorOverlay = [
+                        cfg.red !== undefined ? Number(cfg.red) : 1.0,
+                        cfg.green !== undefined ? Number(cfg.green) : 0.0,
+                        cfg.blue !== undefined ? Number(cfg.blue) : 0.0,
+                        cfg.opacity !== undefined ? Number(cfg.opacity) : 1.0
+                    ];
+                } else {
+                    if (!complex) complex = {};
+                    if (name === 'outerGlow') {
+                        complex.outerGlow = {
+                            size: Number(cfg.size) || 0,
+                            red: cfg.red !== undefined ? Number(cfg.red) : 1.0,
+                            green: cfg.green !== undefined ? Number(cfg.green) : 1.0,
+                            blue: cfg.blue !== undefined ? Number(cfg.blue) : 1.0,
+                            opacity: cfg.opacity !== undefined ? Number(cfg.opacity) : 0.75,
+                            enabled: true
+                        };
+                    } else if (name === 'innerGlow') {
+                        complex.innerGlow = {
+                            size: Number(cfg.size) || 0,
+                            red: cfg.red !== undefined ? Number(cfg.red) : 1.0,
+                            green: cfg.green !== undefined ? Number(cfg.green) : 1.0,
+                            blue: cfg.blue !== undefined ? Number(cfg.blue) : 1.0,
+                            opacity: cfg.opacity !== undefined ? Number(cfg.opacity) : 0.75,
+                            enabled: true
+                        };
+                    } else if (name === 'stroke') {
+                        complex.stroke = {
+                            size: Number(cfg.size) || 0,
+                            red: cfg.red !== undefined ? Number(cfg.red) : 0.0,
+                            green: cfg.green !== undefined ? Number(cfg.green) : 0.0,
+                            blue: cfg.blue !== undefined ? Number(cfg.blue) : 0.0,
+                            opacity: cfg.opacity !== undefined ? Number(cfg.opacity) : 1.0,
+                            inside: Boolean(cfg.inside),
+                            enabled: true
+                        };
+                    } else if (name === 'dropShadow') {
+                        complex.dropShadow = {
+                            angle: Number(cfg.angle) || 90,
+                            distance: Number(cfg.distance) || 0,
+                            blur: Number(cfg.blur) || 0,
+                            red: cfg.red !== undefined ? Number(cfg.red) : 0.0,
+                            green: cfg.green !== undefined ? Number(cfg.green) : 0.0,
+                            blue: cfg.blue !== undefined ? Number(cfg.blue) : 0.0,
+                            opacity: cfg.opacity !== undefined ? Number(cfg.opacity) : 0.75,
+                            enabled: true
+                        };
+                    } else if (name === 'innerShadow') {
+                        complex.innerShadow = {
+                            angle: Number(cfg.angle) || 90,
+                            distance: Number(cfg.distance) || 0,
+                            blur: Number(cfg.blur) || 0,
+                            red: cfg.red !== undefined ? Number(cfg.red) : 0.0,
+                            green: cfg.green !== undefined ? Number(cfg.green) : 0.0,
+                            blue: cfg.blue !== undefined ? Number(cfg.blue) : 0.0,
+                            opacity: cfg.opacity !== undefined ? Number(cfg.opacity) : 0.75,
+                            enabled: true
+                        };
+                    } else if (name === 'colorOverlay') {
+                        complex.colorOverlay = {
+                            red: cfg.red !== undefined ? Number(cfg.red) : 1.0,
+                            green: cfg.green !== undefined ? Number(cfg.green) : 0.0,
+                            blue: cfg.blue !== undefined ? Number(cfg.blue) : 0.0,
+                            opacity: cfg.opacity !== undefined ? Number(cfg.opacity) : 1.0,
+                            enabled: true
+                        };
+                    }
+                }
             }
         }
-        return { unsupported, colorOverlay };
+        if (hasFillOpacity) {
+            if (!complex) complex = {};
+            complex.fillOpacity = Math.max(0, Math.min(1, Number(fillOpacity)));
+        }
+        if (complex && colorOverlay) {
+            complex.colorOverlay = {
+                red: colorOverlay[0],
+                green: colorOverlay[1],
+                blue: colorOverlay[2],
+                opacity: colorOverlay[3],
+                enabled: true
+            };
+            colorOverlay = null;
+        }
+        return { colorOverlay, effects: complex };
+    }
+
+    function filterOpOf(layer) {
+        if (layer.isFilterLayer && layer.filterLayerSettings && layer.filterLayerSettings.kind) {
+            return {
+                kind: String(layer.filterLayerSettings.kind),
+                params: layer.filterLayerSettings.params || {}
+            };
+        }
+        if (layer.adjustment && layer.adjustment.kind) {
+            const { kind, ...params } = layer.adjustment;
+            return { kind: String(kind), params };
+        }
+        return null;
     }
 
     function describe(snapshot) {
@@ -68,16 +157,12 @@
                 ? [Number(p.size[0]) || l.width, Number(p.size[1]) || l.height]
                 : null;
             const mode = modes.indexOf(l.blendMode || 'Normal');
+            const filterOp = filterOpOf(l);
 
-            if (pixels === null) reasons.add('empty');
-            if (l.isFilterLayer) reasons.add('filterLayer');
-            if (l.adjustment) reasons.add('adjustment');
-            if (l.movie) reasons.add('movie');
-            if (l.gif) reasons.add('gif');
+            if (pixels === null && !filterOp) reasons.add('empty');
             if (mode < 0) reasons.add('blendMode');
 
-            const fx = unsupportedEffectsOf(l.effects);
-            if (fx.unsupported) reasons.add('effects');
+            const fx = effectsOf(l.effects, l.fillOpacity);
 
             let clipTo = null;
             if (l.maskSourceId) {
@@ -91,7 +176,7 @@
             const sceneIdx = scene.length;
             sceneIndexByLayerId.set(l.id, sceneIdx);
             scene.push({
-                pixels,
+                pixels: pixels === null ? 0 : pixels,
                 mask: l.maskEnabled ? mask : null,
                 offset,
                 mask_offset: maskOffset,
@@ -105,7 +190,9 @@
                 mask_flip_x: Boolean(p?.flipX),
                 mask_flip_y: Boolean(p?.flipY),
                 clip_to: clipTo,
-                color_overlay: fx.colorOverlay
+                color_overlay: fx.colorOverlay,
+                effects: fx.effects,
+                filter_op: filterOp
             });
         }
         const reasonList = [...reasons];
