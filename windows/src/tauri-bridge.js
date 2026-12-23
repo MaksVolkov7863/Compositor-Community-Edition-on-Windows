@@ -168,6 +168,27 @@
             return meta;
         },
 
+        probeRaw: (filePath) => invoke('raw_probe', { filePath }),
+        prepareRaw: (filePath, settings = null) => invoke('raw_prepare', { filePath, settings }),
+        releaseRaw: (filePath) => invoke('raw_release', { filePath }),
+        developRaw: async (filePath, settings = null, options = {}) => {
+            const { meta, bytes } = unpackBinaryPacket(await invoke('raw_develop_raw', {
+                filePath,
+                settings: settings || null,
+                previewLimit: options.previewLimit || null,
+                includeDeep16: Boolean(options.includeDeep16)
+            }));
+            if (meta && meta.success) {
+                const len8 = meta.rgba8Len || 0;
+                meta.rgba8 = bytes.subarray(0, len8);
+                if (meta.rgba16ByteLen > 0) {
+                    const slice16 = bytes.slice(len8, len8 + meta.rgba16ByteLen);
+                    meta.rgba16 = new Uint16Array(slice16.buffer, slice16.byteOffset, slice16.byteLength / 2);
+                }
+            }
+            return meta;
+        },
+
         exportPsd: (options) => {
             const comp = toUint8(options.compositeRgba);
             const chunks = [comp];

@@ -8,6 +8,7 @@ pub mod movie;
 pub mod pdf_import;
 pub mod psd;
 pub mod raster;
+pub mod raw_import;
 
 pub use cmyk::{
     apply_soft_proof_rgba, build_proof_lookups, builtin_generic_cmyk_profile_bytes, cmyk_to_rgba,
@@ -37,4 +38,9 @@ pub use psd::{
 pub use raster::{
     decode_image_bytes, decode_image_file, decode_png16, encode_jpeg, encode_png, encode_png16,
     encode_tiff, encode_tiff16, encode_webp, DecodedImage,
+};
+pub use raw_import::{
+    can_prepare_raw, decode_raw_file, develop_linear_rgb_to_rgba16_and_rgba8, is_raw_extension,
+    probe_raw_file, DecodedRawImage, RawDevelopSettings, RawPrepareQueue, RawProbeInfo,
+    RAW_EXTENSIONS,
 };

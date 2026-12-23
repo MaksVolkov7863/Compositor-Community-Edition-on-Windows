@@ -1495,6 +1495,7 @@
     <script src="ui/font-menu-faces.js"></script>
     <script src="ui/cmyk-proofing.js"></script>
     <script src="importers/pdf-importer.js"></script>
+    <script src="importers/raw-importer.js"></script>
     <script src="psd-reader.js"></script>
     <script>
         // Initialize Engine
@@ -3530,6 +3531,10 @@
                         const image = await decodeImageFile(filePath);
                         DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));
                     }
+                } else if (typeof RawImporter !== 'undefined' && RawImporter.isRawPath(filePath) &&
+                           window.compositorRust && window.compositorRust.developRaw) {
+                    await openRawDevelopModal(filePath, { intoExistingCanvas: false });
+                    return;
                 } else if (extensionOf(filePath) === 'pdf' &&
                            window.compositorRust && window.compositorRust.decodePdfPages) {
                     const decoded = await window.compositorRust.decodePdfPages(filePath, { dpi: 300 });
@@ -3547,6 +3552,42 @@
             } catch (err) {
                 engine.notifyStatus(`Couldn't open ${baseName(filePath)}: ${err.message}`);
             }
+        }
+
+        async function openRawDevelopModal(filePath, { intoExistingCanvas = false } = {}) {
+            const rust = window.compositorRust;
+            if (!rust || typeof rust.developRaw !== 'function') {
+                throw new Error('Camera RAW import requires native Rust backend');
+            }
+            const settings = RawImporter.defaultSettings();
+            const probe = await rust.probeRaw(filePath);
+            if (probe && probe.canPrepare && typeof rust.prepareRaw === 'function') {
+                rust.prepareRaw(filePath, settings).catch(() => {});
+            }
+            const expInput = window.prompt(
+                `Camera RAW Develop (${probe?.cameraModel || baseName(filePath)}, ${probe?.width || '?'}×${probe?.height || '?'})\nExposure stops (-5 to +5, Cancel to abort):`,
+                '0'
+            );
+            if (expInput === null) {
+                if (typeof rust.releaseRaw === 'function') rust.releaseRaw(filePath).catch(() => {});
+                engine.notifyStatus('Camera RAW import canceled.');
+                return;
+            }
+            const parsedExp = parseFloat(expInput);
+            if (Number.isFinite(parsedExp)) settings.exposure = Math.max(-5, Math.min(5, parsedExp));
+            engine.notifyStatus(`Developing RAW (${baseName(filePath)})…`);
+            const decoded = await rust.developRaw(filePath, settings, { includeDeep16: true });
+            if (!decoded || !decoded.success) {
+                throw new Error(decoded?.error || 'Failed to develop Camera RAW file');
+            }
+            if (intoExistingCanvas) {
+                RawImporter.applyDevelopedRawToEngine(engine, decoded, { name: baseName(filePath), intoExistingCanvas: true });
+            } else {
+                DocumentTabs.open(baseName(filePath).replace(/\.[^.]+$/, ''), null, () => {
+                    RawImporter.applyDevelopedRawToEngine(engine, decoded, { name: baseName(filePath), intoExistingCanvas: false });
+                });
+            }
+            engine.notifyStatus(`Imported 16-bit RAW: ${baseName(filePath)} (${decoded.width}×${decoded.height})`);
         }
 
         async function handleOpenFile() {
@@ -3588,11 +3629,16 @@
             if (window.electronAPI) {
                 const res = await window.electronAPI.openFileDialog({
                     title: 'Import Image',
-                    filters: [{ name: 'Images & Documents (PNG, JPEG, WebP, GIF, TIFF, HEIC, PSD, PDF)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb', 'pdf'] }]
+                    filters: [{ name: 'Images & Documents (PNG, JPEG, WebP, GIF, TIFF, HEIC, PSD, PDF, RAW)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb', 'pdf', 'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2'] }]
                 });
                 if (res.canceled || !res.filePaths.length) return;
                 const filePath = res.filePaths[0];
                 try {
+                    if (typeof RawImporter !== 'undefined' && RawImporter.isRawPath(filePath) &&
+                        window.compositorRust && window.compositorRust.developRaw) {
+                        await openRawDevelopModal(filePath, { intoExistingCanvas: true });
+                        return;
+                    }
                     if (extensionOf(filePath) === 'pdf' && window.compositorRust && window.compositorRust.decodePdfPages) {
                         const decoded = await window.compositorRust.decodePdfPages(filePath, {
                             dpi: 300,

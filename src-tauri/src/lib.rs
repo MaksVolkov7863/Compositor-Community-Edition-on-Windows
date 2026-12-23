@@ -5,11 +5,12 @@ use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
     apply_soft_proof_rgba, decode_gif_frames, decode_image_file, decode_pdf_pages,
-    decode_psd_layers, encode_gif_frames, encode_jpeg_cmyk, encode_pdf_cmyk, encode_psd_layers,
-    encode_tiff, encode_tiff_cmyk, encode_webp, export_movie_processed, extract_movie_frame,
-    list_cmyk_profiles, probe_movie, read_psd, resolve_cmyk_profile_bytes, CmykProfileInfo,
-    CompDocument, CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
-    PsdExportDocument, PsdExportLayer, DEFAULT_PDF_IMPORT_DPI,
+    decode_psd_layers, decode_raw_file, encode_gif_frames, encode_jpeg_cmyk, encode_pdf_cmyk,
+    encode_psd_layers, encode_tiff, encode_tiff_cmyk, encode_webp, export_movie_processed,
+    extract_movie_frame, list_cmyk_profiles, probe_movie, probe_raw_file, read_psd,
+    resolve_cmyk_profile_bytes, CmykProfileInfo, CompDocument, CompManifest, CompPackage, GifFrame,
+    MovieCropRect, MovieExportOptions, PsdExportDocument, PsdExportLayer, RawDevelopSettings,
+    RawPrepareQueue, RawProbeInfo, DEFAULT_PDF_IMPORT_DPI,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
@@ -70,6 +71,9 @@ impl Default for MenuCheckItems {
 struct VisionModelState {
     active_model_id: Mutex<Option<String>>,
 }
+
+#[derive(Default)]
+struct RawQueueState(Arc<Mutex<RawPrepareQueue>>);
 
 #[derive(Debug, Deserialize)]
 pub struct FileFilterOption {
@@ -223,14 +227,15 @@ fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
                 "All Supported Files",
                 &[
                     "comp", "png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "psd",
-                    "psb", "pdf", "bmp",
+                    "psb", "pdf", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "bmp",
                 ],
             )
             .add_filter("Compositor Projects (*.comp)", &["comp"])
             .add_filter(
-                "Images & Documents (PNG, JPEG, WebP, TIFF, PSD, PDF)",
+                "Images & Documents (PNG, JPEG, WebP, TIFF, PSD, PDF, RAW)",
                 &[
-                    "png", "jpg", "jpeg", "webp", "tif", "tiff", "psd", "psb", "pdf", "bmp",
+                    "png", "jpg", "jpeg", "webp", "tif", "tiff", "psd", "psb", "pdf", "dng", "cr2",
+                    "cr3", "nef", "arw", "raf", "orf", "rw2", "bmp",
                 ],
             );
     }
@@ -3071,6 +3076,99 @@ fn psd_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, 
     }
 }
 
+const DEFAULT_RAW_MEMORY_BUDGET_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+#[tauri::command]
+async fn raw_probe(file_path: String) -> Result<RawProbeInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        probe_raw_file(&file_path, DEFAULT_RAW_MEMORY_BUDGET_BYTES).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn raw_prepare(
+    file_path: String,
+    settings: Option<RawDevelopSettings>,
+    raw_state: State<'_, RawQueueState>,
+) -> Result<(), String> {
+    let queue = raw_state.inner().0.clone();
+    let cfg = settings.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(mut guard) = queue.lock() {
+            guard.prepare(&file_path, cfg, DEFAULT_RAW_MEMORY_BUDGET_BYTES);
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn raw_develop_raw(
+    file_path: String,
+    settings: Option<RawDevelopSettings>,
+    preview_limit: Option<u32>,
+    include_deep_16: Option<bool>,
+    raw_state: State<'_, RawQueueState>,
+) -> Result<tauri::ipc::Response, String> {
+    let queue = raw_state.inner().0.clone();
+    let cfg = settings.unwrap_or_default();
+    let want_deep = include_deep_16.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let decoded = if preview_limit.is_some() {
+            decode_raw_file(&file_path, &cfg, preview_limit)
+        } else if let Ok(mut guard) = queue.lock() {
+            guard.take_or_decode(&file_path, &cfg)
+        } else {
+            decode_raw_file(&file_path, &cfg, None)
+        };
+        match decoded {
+            Ok(img) => {
+                let rgba8_len = img.rgba8.len();
+                let mut payload = Vec::with_capacity(
+                    rgba8_len + if want_deep { img.rgba16.len() * 2 } else { 0 },
+                );
+                payload.extend_from_slice(&img.rgba8);
+                let mut rgba16_byte_len = 0usize;
+                if want_deep {
+                    rgba16_byte_len = img.rgba16.len() * 2;
+                    for &v in &img.rgba16 {
+                        payload.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                pack_binary_response(
+                    &serde_json::json!({
+                        "success": true,
+                        "width": img.width,
+                        "height": img.height,
+                        "cameraModel": img.camera_model,
+                        "asShotWb": img.as_shot_wb,
+                        "rgba8Len": rgba8_len,
+                        "rgba16ByteLen": rgba16_byte_len
+                    }),
+                    &payload,
+                )
+            }
+            Err(e) => pack_binary_response(
+                &serde_json::json!({ "success": false, "error": e.to_string() }),
+                &[],
+            ),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn raw_release(file_path: String, raw_state: State<'_, RawQueueState>) -> Result<(), String> {
+    if let Ok(mut guard) = raw_state.inner().0.lock() {
+        guard.release(&file_path);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn pdf_decode_pages_raw(
     file_path: String,
@@ -3277,6 +3375,7 @@ pub fn run() {
         .manage(ProjectWatcherState::default())
         .manage(MenuCheckItems::default())
         .manage(VisionModelState::default())
+        .manage(RawQueueState::default())
         .manage(raster_ipc::Documents::default())
         .setup(|app| {
             let check_registry = app.state::<MenuCheckItems>();
@@ -3385,6 +3484,10 @@ pub fn run() {
             psd_decode_layers_raw,
             psd_export_raw,
             pdf_decode_pages_raw,
+            raw_probe,
+            raw_prepare,
+            raw_develop_raw,
+            raw_release,
             cmyk_list_profiles,
             cmyk_soft_proof_raw,
             cmyk_export_raw,

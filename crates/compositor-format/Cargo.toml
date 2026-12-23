@@ -17,6 +17,7 @@ tiff = "0.11"
 flate2 = "1.1"
 jpeg-encoder = "0.7"
 hayro = "0.10"
+rawler = "0.8"
 thiserror = "2.0"
 
 [target.'cfg(windows)'.dependencies]

@@ -147,7 +147,7 @@ const SUITE_MAPPINGS = {
     'ProjectWorkspaceTests': { status: 'js', js: 'windows/tests/project-format.test.js', desc: 'Workspace state save/restore on reopen' },
     'RasterSnapshotTests': { status: 'rust+js', js: 'windows/tests/visual-regression.test.js', rust: 'crates/compositor-render/tests/raster.rs', desc: 'Deterministic pixel buffer snapshot comparison' },
     'RawDitherTests': { status: 'rust+js', js: 'windows/tests/raw-dither.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Bayer, Floyd-Steinberg, Atkinson dithering' },
-    'RawImportTests': { status: 'missing', desc: 'Camera RAW file decode (DNG/CR2/NEF/ARW) via libraw/rawloader not yet wired' },
+    'RawImportTests': { status: 'rust+js', js: 'windows/tests/raw-import.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: '16-bit Camera RAW decoder (DNG/CR2/CR3/NEF/ARW/RAF/ORF/RW2) via rawler with memory guard & develop queue' },
     'ReduceNoiseTests': { status: 'rust+js', js: 'windows/tests/p2-all-27-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Edge-preserving Reduce Noise filter' },
     'ResizeSnapTests': { status: 'rust+js', js: 'windows/tests/resize-snap.test.js', rust: 'crates/compositor-core/tests/core_tests.rs', desc: 'Transform handle edge snapping & aspect lock' },
     'RimLightTests': { status: 'rust+js', js: 'windows/tests/p2-all-27-filters.test.js', rust: 'crates/compositor-render/src/filters_v2.rs', desc: 'Rim Light directional silhouette glow filter' },

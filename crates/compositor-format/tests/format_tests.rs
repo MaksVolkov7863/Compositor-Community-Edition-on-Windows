@@ -1100,3 +1100,84 @@ fn test_pdf_multipage_import_300dpi_rotation_and_fit() {
     // 3. Damaged / non-PDF fails cleanly
     assert!(decode_pdf_pages(b"not a pdf", DEFAULT_PDF_IMPORT_DPI, None).is_err());
 }
+
+#[test]
+fn test_raw_memory_guard_rejection_and_develop_pipeline() {
+    use compositor_format::{
+        can_prepare_raw, decode_raw_file, develop_linear_rgb_to_rgba16_and_rgba8, is_raw_extension,
+        RawDevelopSettings, RawPrepareQueue,
+    };
+
+    // 1. Memory guard matching upstream RawImportTests.onlyWhatFitsEasilyInMemoryIsPrepared
+    assert!(can_prepare_raw(20_000_000, 8u64 << 30));
+    assert!(!can_prepare_raw(100_000_000, 8u64 << 30));
+    assert!(can_prepare_raw(100_000_000, 64u64 << 30));
+
+    for ext in ["dng", "CR2", "cr3", "NEF", "arw", "raf", "orf", "rw2"] {
+        assert!(is_raw_extension(ext), "expected {ext} to be recognized RAW");
+    }
+    assert!(!is_raw_extension("png"));
+
+    // 2. Non-RAW fake .dng fails cleanly without producing a layer
+    let fake_path =
+        std::env::temp_dir().join(format!("compositor-fake-raw-{}.dng", std::process::id()));
+    std::fs::write(&fake_path, b"not a RAW").expect("write fake dng");
+    let mut queue = RawPrepareQueue::default();
+    queue.prepare(&fake_path, RawDevelopSettings::default(), 16u64 << 30);
+    assert!(queue
+        .take_or_decode(&fake_path, &RawDevelopSettings::default())
+        .is_err());
+    assert!(decode_raw_file(&fake_path, &RawDevelopSettings::default(), None).is_err());
+    let _ = std::fs::remove_file(&fake_path);
+
+    // 3. 16-bit linear develop math: exposure +1 stop brightens output, warm temp boosts red
+    let linear = vec![0.18f32, 0.18, 0.18, 0.25, 0.25, 0.25];
+    let base_cfg = RawDevelopSettings::default();
+    let (base16, base8) =
+        develop_linear_rgb_to_rgba16_and_rgba8(&linear, 2, 1, &base_cfg).expect("base develop");
+    assert_eq!(base16.len(), 8);
+    assert_eq!(base8.len(), 8);
+    assert_eq!(base16[3], 65535);
+
+    let mut bright_cfg = base_cfg.clone();
+    bright_cfg.exposure = 1.0;
+    let (bright16, _) =
+        develop_linear_rgb_to_rgba16_and_rgba8(&linear, 2, 1, &bright_cfg).expect("bright develop");
+    assert!(
+        bright16[0] > base16[0] + 5000,
+        "exposure +1 must brighten 16-bit output: {} vs {}",
+        bright16[0],
+        base16[0]
+    );
+
+    let mut warm_cfg = base_cfg.clone();
+    warm_cfg.temperature = 7500.0;
+    let (warm16, _) =
+        develop_linear_rgb_to_rgba16_and_rgba8(&linear, 2, 1, &warm_cfg).expect("warm develop");
+    assert!(
+        warm16[0] > warm16[2],
+        "warmer Kelvin must boost red over blue: R={} B={}",
+        warm16[0],
+        warm16[2]
+    );
+
+    // 4. Optional live camera RAW verification when RAW_FILE env var is set
+    if let Ok(raw_path) = std::env::var("RAW_FILE") {
+        let shot = RawDevelopSettings::default();
+        let plain = decode_raw_file(&raw_path, &shot, None).expect("decode real RAW");
+        let mut q = RawPrepareQueue::default();
+        q.prepare(&raw_path, shot.clone(), 64u64 << 30);
+        let prepared = q
+            .take_or_decode(&raw_path, &shot)
+            .expect("prepared real RAW");
+        assert_eq!(prepared.rgba16, plain.rgba16);
+        assert_eq!(prepared.rgba8, plain.rgba8);
+
+        let mut brighter = shot.clone();
+        brighter.exposure = 1.0;
+        let changed = q
+            .take_or_decode(&raw_path, &brighter)
+            .expect("brighter real RAW");
+        assert_ne!(changed.rgba16, plain.rgba16);
+    }
+}
