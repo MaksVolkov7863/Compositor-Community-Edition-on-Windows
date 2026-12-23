@@ -37,3 +37,37 @@ fn test_uniform_image_returns_no_subject() {
     let err = select_subject(&rgba, 8, 8, &VisionSettings::default()).unwrap_err();
     assert!(matches!(err, VisionError::NoSubject));
 }
+
+#[test]
+fn test_vision_model_catalog_and_resolution() {
+    use compositor_vision::{
+        delete_vision_model, list_vision_models, resolve_installed_model, VISION_MODEL_CATALOG,
+    };
+
+    assert!(VISION_MODEL_CATALOG.len() >= 3);
+    let tmp = std::env::temp_dir().join("compositor_vision_models_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let empty = list_vision_models(Some(&tmp));
+    assert!(empty.iter().all(|m| !m.installed));
+    assert!(resolve_installed_model(None, Some(&tmp)).is_none());
+
+    // Simulate installed u2netp.onnx (>1024 bytes)
+    std::fs::write(tmp.join("u2netp.onnx"), vec![0u8; 2048]).unwrap();
+    let after = list_vision_models(Some(&tmp));
+    let u2 = after.iter().find(|m| m.id == "u2netp").unwrap();
+    assert!(u2.installed);
+    assert_eq!(u2.size_bytes, 2048);
+
+    let (spec, path) = resolve_installed_model(None, Some(&tmp)).expect("resolve u2netp");
+    assert_eq!(spec.id, "u2netp");
+    assert!(path.ends_with("u2netp.onnx"));
+
+    // Explicit saliency bypasses ONNX model
+    assert!(resolve_installed_model(Some("saliency"), Some(&tmp)).is_none());
+
+    delete_vision_model("u2netp", Some(&tmp)).expect("delete model");
+    assert!(resolve_installed_model(None, Some(&tmp)).is_none());
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -515,6 +515,12 @@ class CompositorEngine {
             }
             if (!ancestorVisible) continue;
 
+            // Non-destructive Filter Layer (.comp v16–v25): applies filter to accumulated composite below
+            if (layer.isFilterLayer && layer.filterLayerSettings) {
+                this._renderFilterLayerOnComposite(layer, effectiveOpacity);
+                continue;
+            }
+
             this.ctx.save();
             this.ctx.globalAlpha = Math.max(0, Math.min(1, effectiveOpacity));
             this.ctx.globalCompositeOperation = this.mapBlendMode(layer.blendMode);
@@ -723,6 +729,10 @@ class CompositorEngine {
             }
             this.overlayCtx.restore();
         }
+
+        if (this.interactiveSession) {
+            this._renderInteractiveOverlay();
+        }
     }
 
     startMarchingAntsLoop() {
@@ -749,6 +759,11 @@ class CompositorEngine {
 
         if (button === 1 || this.currentTool === 'hand') {
             // Middle button or hand tool -> Pan
+            return;
+        }
+
+        if (this.interactiveSession) {
+            this._handleInteractivePointerDown(docX, docY);
             return;
         }
 
@@ -834,6 +849,11 @@ class CompositorEngine {
     }
 
     pointerMove(docX, docY, buttons = 1, shift = false, alt = false) {
+        if (this.interactiveSession) {
+            this._handleInteractivePointerMove(docX, docY);
+            this.lastPointer = { x: docX, y: docY };
+            return;
+        }
         if (!this.isInteracting) return;
         const dx = docX - this.lastPointer.x;
         const dy = docY - this.lastPointer.y;
@@ -920,6 +940,11 @@ class CompositorEngine {
     }
 
     pointerUp() {
+        if (this.interactiveSession) {
+            this.isInteracting = false;
+            this._handleInteractivePointerUp();
+            return;
+        }
         if (!this.isInteracting) return;
         this.isInteracting = false;
 
@@ -3937,6 +3962,646 @@ class CompositorEngine {
         }
         this.render();
         return true;
+    }
+
+    // --- Non-Destructive Filter Layers (.comp v16–v25) ---
+
+    addFilterLayer(kind, params = {}, name = null) {
+        const labels = {
+            'pixelate': 'Pixelate Filter',
+            'rgb-split': 'RGB Split Filter',
+            'progressive-blur': 'Progressive Blur Filter',
+            'tonal-contrast': 'Tonal Contrast Filter',
+            'reduce-noise': 'Reduce Noise Filter',
+            'retro-print': 'Retro Print Filter',
+            'lens-effects': 'Lens Effects Filter',
+            'volumetric-light': 'Volumetric Light Filter'
+        };
+        const layer = this.addLayer(name || labels[kind] || `Filter: ${kind}`);
+        layer.isFilterLayer = true;
+        layer.filterLayerSettings = {
+            kind,
+            params: JSON.parse(JSON.stringify(params || {}))
+        };
+        this.recordHistory(`Add ${layer.name}`);
+        this.render();
+        this.notifyUI();
+        return layer;
+    }
+
+    updateFilterLayer(layerId, params) {
+        const layer = this.layers.find(l => l.id === layerId);
+        if (!layer || !layer.isFilterLayer || !layer.filterLayerSettings) return false;
+        layer.filterLayerSettings.params = Object.assign({}, layer.filterLayerSettings.params, params || {});
+        this.recordHistory(`Edit ${layer.name}`);
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
+    _runFilterOnCanvasSync(tempCanvas, kind, params = {}) {
+        const tempCtx = tempCanvas.getContext('2d');
+        const w = tempCanvas.width, h = tempCanvas.height;
+        const imgData = tempCtx.getImageData(0, 0, w, h);
+        const data = imgData.data;
+        const src = new Uint8ClampedArray(data);
+
+        if (kind === 'pixelate') {
+            const size = Math.max(2, Math.round(params.cellSize || 8));
+            for (let by = 0; by < h; by += size) {
+                const y1 = Math.min(h, by + size);
+                for (let bx = 0; bx < w; bx += size) {
+                    const x1 = Math.min(w, bx + size);
+                    let sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+                    for (let y = by; y < y1; y++) {
+                        for (let x = bx; x < x1; x++) {
+                            const i = (y * w + x) * 4, a = src[i + 3];
+                            sr += src[i] * a; sg += src[i + 1] * a; sb += src[i + 2] * a; sa += a; cnt++;
+                        }
+                    }
+                    const r = sa > 0 ? Math.round(sr / sa) : 0;
+                    const g = sa > 0 ? Math.round(sg / sa) : 0;
+                    const b = sa > 0 ? Math.round(sb / sa) : 0;
+                    const a = cnt > 0 ? Math.round(sa / cnt) : 0;
+                    for (let y = by; y < y1; y++) {
+                        for (let x = bx; x < x1; x++) {
+                            const i = (y * w + x) * 4;
+                            data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = a;
+                        }
+                    }
+                }
+            }
+        } else if (kind === 'rgb-split') {
+            const distance = params.distance !== undefined ? params.distance : 8;
+            const angle = (params.angle || 0) * Math.PI / 180;
+            const radial = !!params.radial;
+            const dirX = Math.cos(angle) * distance, dirY = Math.sin(angle) * distance;
+            const cx = (w - 1) * 0.5, cy = (h - 1) * 0.5, maxD = Math.max(1, Math.hypot(w, h) * 0.5);
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const i = (y * w + x) * 4;
+                    if (src[i + 3] === 0) continue;
+                    let ox = dirX, oy = dirY;
+                    if (radial) {
+                        const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
+                        if (d > 1e-4) { const m = distance * (d / maxD); ox = (dx / d) * m; oy = (dy / d) * m; }
+                        else { ox = 0; oy = 0; }
+                    }
+                    const rx = Math.max(0, Math.min(w - 1, Math.round(x + ox)));
+                    const ry = Math.max(0, Math.min(h - 1, Math.round(y + oy)));
+                    const bx = Math.max(0, Math.min(w - 1, Math.round(x - ox)));
+                    const by = Math.max(0, Math.min(h - 1, Math.round(y - oy)));
+                    data[i] = src[(ry * w + rx) * 4];
+                    data[i + 2] = src[(by * w + bx) * 4 + 2];
+                }
+            }
+        } else if (kind === 'tonal-contrast') {
+            const amount = params.amount !== undefined ? params.amount : 0.6;
+            const sh = params.shadows !== undefined ? params.shadows : 1.0;
+            const mid = params.midtones !== undefined ? params.midtones : 1.0;
+            const hi = params.highlights !== undefined ? params.highlights : 1.0;
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const i = (y * w + x) * 4;
+                    if (src[i + 3] === 0) continue;
+                    let sr = 0, sg = 0, sb = 0, cnt = 0;
+                    for (let dy = -1; dy <= 1; dy++) {
+                        const ny = Math.max(0, Math.min(h - 1, y + dy));
+                        for (let dx = -1; dx <= 1; dx++) {
+                            const nx = Math.max(0, Math.min(w - 1, x + dx));
+                            const ni = (ny * w + nx) * 4;
+                            sr += src[ni]; sg += src[ni + 1]; sb += src[ni + 2]; cnt++;
+                        }
+                    }
+                    const lum = (0.2126 * src[i] + 0.7152 * src[i + 1] + 0.0722 * src[i + 2]) / 255;
+                    const ws = (1 - lum) * (1 - lum), wh = lum * lum, wm = Math.max(0, 1 - ws - wh);
+                    const g = amount * (ws * sh + wm * mid + wh * hi);
+                    data[i] = Math.max(0, Math.min(255, Math.round(src[i] + (src[i] - sr / cnt) * g)));
+                    data[i + 1] = Math.max(0, Math.min(255, Math.round(src[i + 1] + (src[i + 1] - sg / cnt) * g)));
+                    data[i + 2] = Math.max(0, Math.min(255, Math.round(src[i + 2] + (src[i + 2] - sb / cnt) * g)));
+                }
+            }
+        } else if (kind === 'reduce-noise') {
+            const strength = params.strength !== undefined ? params.strength : 0.5;
+            const details = params.details !== undefined ? params.details : 0.3;
+            const sigmaR = (12 + strength * 55) * (1 - details * 0.6);
+            const inv2R = 1 / Math.max(1, 2 * sigmaR * sigmaR);
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const i = (y * w + x) * 4;
+                    if (src[i + 3] === 0) continue;
+                    let sr = 0, sg = 0, sb = 0, sw = 0;
+                    const cr = src[i], cg = src[i + 1], cb = src[i + 2];
+                    for (let dy = -1; dy <= 1; dy++) {
+                        const ny = Math.max(0, Math.min(h - 1, y + dy));
+                        for (let dx = -1; dx <= 1; dx++) {
+                            const nx = Math.max(0, Math.min(w - 1, x + dx));
+                            const ni = (ny * w + nx) * 4;
+                            const dr = src[ni] - cr, dg = src[ni + 1] - cg, db = src[ni + 2] - cb;
+                            const wgt = Math.exp(-(dr * dr + dg * dg + db * db) * inv2R);
+                            sr += src[ni] * wgt; sg += src[ni + 1] * wgt; sb += src[ni + 2] * wgt; sw += wgt;
+                        }
+                    }
+                    if (sw > 0) {
+                        data[i] = Math.round(cr + (sr / sw - cr) * strength);
+                        data[i + 1] = Math.round(cg + (sg / sw - cg) * strength);
+                        data[i + 2] = Math.round(cb + (sb / sw - cb) * strength);
+                    }
+                }
+            }
+        } else if (kind === 'retro-print') {
+            const period = Math.max(2, params.dotSize || 6);
+            const wear = params.inkWear !== undefined ? params.inkWear : 0.2;
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const i = (y * w + x) * 4;
+                    if (src[i + 3] === 0) continue;
+                    const r = src[i] / 255, g = src[i + 1] / 255, b = src[i + 2] / 255;
+                    const k = 1 - Math.max(r, g, b);
+                    const du = (x / period) - Math.floor(x / period) - 0.5;
+                    const dv = (y / period) - Math.floor(y / period) - 0.5;
+                    const dot = Math.hypot(du, dv) * Math.SQRT2 < Math.sqrt(k) ? 1 : 0;
+                    const shade = 1 - dot * (0.85 - wear * 0.25);
+                    data[i] = Math.max(0, Math.min(255, Math.round(r * 250 * shade)));
+                    data[i + 1] = Math.max(0, Math.min(255, Math.round(g * 246 * shade)));
+                    data[i + 2] = Math.max(0, Math.min(255, Math.round(b * 238 * shade)));
+                }
+            }
+        } else if (kind === 'volumetric-light') {
+            const lx = (params.lightX !== undefined ? params.lightX : 0.5) * (w - 1);
+            const ly = (params.lightY !== undefined ? params.lightY : 0.2) * (h - 1);
+            const samples = 14;
+            const density = params.density !== undefined ? params.density : 0.85;
+            const decay = params.decay !== undefined ? params.decay : 0.94;
+            const exposure = params.exposure !== undefined ? params.exposure : 0.75;
+            const thresh = (params.threshold !== undefined ? params.threshold : 0.55) * 255;
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const i = (y * w + x) * 4;
+                    if (src[i + 3] === 0) continue;
+                    let sx = x, sy = y, illum = 1.0, ar = 0, ag = 0, ab = 0;
+                    const dx = (x - lx) * density / samples, dy = (y - ly) * density / samples;
+                    for (let s = 0; s < samples; s++) {
+                        sx -= dx; sy -= dy;
+                        const ix = Math.max(0, Math.min(w - 1, Math.round(sx)));
+                        const iy = Math.max(0, Math.min(h - 1, Math.round(sy)));
+                        const si = (iy * w + ix) * 4;
+                        const lum = 0.2126 * src[si] + 0.7152 * src[si + 1] + 0.0722 * src[si + 2];
+                        if (lum > thresh) {
+                            const f = ((lum - thresh) / Math.max(1, 255 - thresh)) * illum;
+                            ar += src[si] * f; ag += src[si + 1] * f; ab += src[si + 2] * f;
+                        }
+                        illum *= decay;
+                    }
+                    const sc = exposure / (samples * 0.35);
+                    data[i] = Math.min(255, Math.round(src[i] + ar * sc));
+                    data[i + 1] = Math.min(255, Math.round(src[i + 1] + ag * sc));
+                    data[i + 2] = Math.min(255, Math.round(src[i + 2] + ab * sc));
+                }
+            }
+        } else if (kind === 'lens-effects') {
+            const boost = (params.mist || 0) * 0.4 + (params.anamorphicFlare || 0) * 0.35 + (params.starburst || 0) * 0.3;
+            const thresh = (params.threshold !== undefined ? params.threshold : 0.72) * 255;
+            for (let i = 0; i < data.length; i += 4) {
+                if (src[i + 3] === 0) continue;
+                const lum = 0.2126 * src[i] + 0.7152 * src[i + 1] + 0.0722 * src[i + 2];
+                if (lum > thresh && boost > 0) {
+                    const add = (lum - thresh) * boost;
+                    data[i] = Math.min(255, Math.round(src[i] + add));
+                    data[i + 1] = Math.min(255, Math.round(src[i + 1] + add));
+                    data[i + 2] = Math.min(255, Math.round(src[i + 2] + add));
+                }
+            }
+        } else if (kind === 'progressive-blur') {
+            const toR = Math.max(1, Math.round(params.toRadius !== undefined ? params.toRadius : 8));
+            const inv = !!params.inverted;
+            for (let y = 0; y < h; y++) {
+                let t = y / Math.max(1, h - 1);
+                if (inv) t = 1 - t;
+                const rad = Math.round(t * Math.min(4, toR));
+                if (rad <= 0) continue;
+                for (let x = 0; x < w; x++) {
+                    const i = (y * w + x) * 4;
+                    let sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+                    for (let dy = -rad; dy <= rad; dy++) {
+                        const ny = Math.max(0, Math.min(h - 1, y + dy));
+                        for (let dx = -rad; dx <= rad; dx++) {
+                            const nx = Math.max(0, Math.min(w - 1, x + dx));
+                            const ni = (ny * w + nx) * 4;
+                            sr += src[ni]; sg += src[ni + 1]; sb += src[ni + 2]; sa += src[ni + 3]; cnt++;
+                        }
+                    }
+                    data[i] = Math.round(sr / cnt); data[i + 1] = Math.round(sg / cnt);
+                    data[i + 2] = Math.round(sb / cnt); data[i + 3] = Math.round(sa / cnt);
+                }
+            }
+        }
+        tempCtx.putImageData(imgData, 0, 0);
+    }
+
+    _renderFilterLayerOnComposite(layer, effectiveOpacity) {
+        const op = Math.max(0, Math.min(1, effectiveOpacity));
+        if (op <= 0) return;
+        const { kind, params } = layer.filterLayerSettings;
+        const w = this.width, h = this.height;
+        const origData = this.ctx.getImageData(0, 0, w, h);
+        const tempCanvas = this.createCanvas(w, h);
+        const tempCtx = tempCanvas.getContext('2d');
+        tempCtx.putImageData(origData, 0, 0);
+        this._runFilterOnCanvasSync(tempCanvas, kind, params || {});
+
+        const filtData = tempCtx.getImageData(0, 0, w, h).data;
+        const outData = this.ctx.getImageData(0, 0, w, h);
+        const out = outData.data;
+        let maskData = null;
+        if (layer.hasMask && layer.maskEnabled && layer.maskCanvas) {
+            maskData = layer.maskCanvas.getContext('2d').getImageData(0, 0, Math.min(w, layer.maskCanvas.width), Math.min(h, layer.maskCanvas.height)).data;
+        }
+        for (let i = 0; i < out.length; i += 4) {
+            const m = maskData ? (maskData[i] / 255) : 1.0;
+            const alpha = op * m;
+            if (alpha <= 0) continue;
+            out[i] = Math.round(out[i] + (filtData[i] - out[i]) * alpha);
+            out[i + 1] = Math.round(out[i + 1] + (filtData[i + 1] - out[i + 1]) * alpha);
+            out[i + 2] = Math.round(out[i + 2] + (filtData[i + 2] - out[i + 2]) * alpha);
+            out[i + 3] = Math.round(out[i + 3] + (filtData[i + 3] - out[i + 3]) * alpha);
+        }
+        this.ctx.putImageData(outData, 0, 0);
+    }
+
+    // --- Interactive Main-Canvas Live Preview & Handles (Volumetric Light, Liquify, Mesh Warp) ---
+
+    startInteractiveSession(kind, options = {}) {
+        if (this.interactiveSession) {
+            this.cancelInteractiveSession();
+        }
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || layer.isGroup) return false;
+        const backup = new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data);
+        const session = {
+            kind,
+            layerId: layer.id,
+            backupPixels: backup,
+            dragging: false,
+            activePin: -1,
+            cursorX: layer.x + layer.width / 2,
+            cursorY: layer.y + layer.height / 2,
+            params: {}
+        };
+        if (kind === 'volumetric-light') {
+            session.params = {
+                lightX: options.lightX !== undefined ? options.lightX : 0.5,
+                lightY: options.lightY !== undefined ? options.lightY : 0.2,
+                exposure: options.exposure !== undefined ? options.exposure : 0.75,
+                density: options.density !== undefined ? options.density : 0.85,
+                threshold: options.threshold !== undefined ? options.threshold : 0.55
+            };
+        } else if (kind === 'liquify') {
+            session.params = {
+                mode: options.mode || 'push',
+                radius: options.radius || 40,
+                strength: options.strength !== undefined ? options.strength : 0.5
+            };
+        } else if (kind === 'mesh-warp') {
+            const n = Math.max(2, parseInt(options.gridSize, 10) || 3);
+            const points = [];
+            for (let r = 0; r < n; r++) {
+                for (let c = 0; c < n; c++) points.push([c / (n - 1), r / (n - 1)]);
+            }
+            session.params = {
+                cols: n,
+                rows: n,
+                points,
+                tension: options.tension !== undefined ? options.tension : 0.5
+            };
+        }
+        this.interactiveSession = session;
+        if (kind === 'volumetric-light') {
+            this._refreshInteractivePreview();
+        } else {
+            this.render();
+        }
+        return true;
+    }
+
+    updateInteractiveSessionParams(partial = {}) {
+        const s = this.interactiveSession;
+        if (!s) return false;
+        if (s.kind === 'mesh-warp' && partial.gridSize && partial.gridSize !== s.params.cols) {
+            const n = Math.max(2, parseInt(partial.gridSize, 10) || 3);
+            const points = [];
+            for (let r = 0; r < n; r++) {
+                for (let c = 0; c < n; c++) points.push([c / (n - 1), r / (n - 1)]);
+            }
+            s.params.cols = n;
+            s.params.rows = n;
+            s.params.points = points;
+            s.activePin = -1;
+        }
+        Object.assign(s.params, partial);
+        if (s.kind === 'volumetric-light' || s.kind === 'mesh-warp') {
+            this._refreshInteractivePreview();
+        } else {
+            this.renderOverlay();
+        }
+        return true;
+    }
+
+    resetInteractiveSession() {
+        const s = this.interactiveSession;
+        if (!s) return false;
+        const layer = this.layers.find(l => l.id === s.layerId);
+        if (layer && layer.ctx && s.backupPixels) {
+            const img = layer.ctx.createImageData(layer.width, layer.height);
+            img.data.set(s.backupPixels);
+            layer.ctx.putImageData(img, 0, 0);
+        }
+        if (s.kind === 'mesh-warp') {
+            const n = s.params.cols;
+            const points = [];
+            for (let r = 0; r < n; r++) {
+                for (let c = 0; c < n; c++) points.push([c / (n - 1), r / (n - 1)]);
+            }
+            s.params.points = points;
+            s.activePin = -1;
+        } else if (s.kind === 'volumetric-light') {
+            s.params.lightX = 0.5;
+            s.params.lightY = 0.2;
+            this._refreshInteractivePreview();
+            return true;
+        }
+        this.render();
+        return true;
+    }
+
+    _refreshInteractivePreview() {
+        const s = this.interactiveSession;
+        if (!s) return;
+        const layer = this.layers.find(l => l.id === s.layerId);
+        if (!layer || !layer.ctx) return;
+
+        // Restore original backup pixels before applying preview
+        const img = layer.ctx.createImageData(layer.width, layer.height);
+        img.data.set(s.backupPixels);
+        layer.ctx.putImageData(img, 0, 0);
+
+        const rust = this._rustBackend();
+        const seq = (this._previewSeq = (this._previewSeq || 0) + 1);
+        const mask = this._activeMaskForLayer(layer);
+
+        if (s.kind === 'volumetric-light') {
+            if (rust && rust.applyVolumetricLight) {
+                rust.applyVolumetricLight(s.backupPixels, layer.width, layer.height, s.params, mask)
+                    .then((out) => {
+                        if (this._previewSeq !== seq || !this.interactiveSession) return;
+                        const d = layer.ctx.createImageData(layer.width, layer.height);
+                        d.data.set(out);
+                        layer.ctx.putImageData(d, 0, 0);
+                        this.render();
+                    }).catch(() => {});
+                return;
+            }
+            this._runFilterOnCanvasSync(layer.canvas, 'volumetric-light', s.params);
+            this.render();
+        } else if (s.kind === 'mesh-warp') {
+            if (rust && rust.applyMeshWarp) {
+                rust.applyMeshWarp(s.backupPixels, layer.width, layer.height, s.params, mask)
+                    .then((out) => {
+                        if (this._previewSeq !== seq || !this.interactiveSession) return;
+                        const d = layer.ctx.createImageData(layer.width, layer.height);
+                        d.data.set(out);
+                        layer.ctx.putImageData(d, 0, 0);
+                        this.render();
+                    }).catch(() => {});
+                return;
+            }
+            // Fast JS preview warp
+            const data = img.data;
+            const src = s.backupPixels;
+            const w = layer.width, h = layer.height;
+            const { cols, rows, points } = s.params;
+            const evalDisp = (u, v) => {
+                const fu = Math.max(0, Math.min(1, u)) * (cols - 1);
+                const fv = Math.max(0, Math.min(1, v)) * (rows - 1);
+                const c0 = Math.min(cols - 2, Math.floor(fu)), r0 = Math.min(rows - 2, Math.floor(fv));
+                const tu = fu - c0, tv = fv - r0;
+                const p00 = points[r0 * cols + c0], p10 = points[r0 * cols + c0 + 1];
+                const p01 = points[(r0 + 1) * cols + c0], p11 = points[(r0 + 1) * cols + c0 + 1];
+                const tx = (p00[0] + (p10[0] - p00[0]) * tu) * (1 - tv) + (p01[0] + (p11[0] - p01[0]) * tu) * tv;
+                const ty = (p00[1] + (p10[1] - p00[1]) * tu) * (1 - tv) + (p01[1] + (p11[1] - p01[1]) * tu) * tv;
+                return [tx - u, ty - v];
+            };
+            for (let y = 0; y < h; y++) {
+                const v = y / Math.max(1, h - 1);
+                for (let x = 0; x < w; x++) {
+                    const u = x / Math.max(1, w - 1);
+                    let su = u, sv = v;
+                    for (let it = 0; it < 2; it++) { const d = evalDisp(su, sv); su = u - d[0]; sv = v - d[1]; }
+                    const sx = Math.round(su * (w - 1)), sy = Math.round(sv * (h - 1));
+                    const di = (y * w + x) * 4;
+                    if (sx < 0 || sy < 0 || sx >= w || sy >= h) {
+                        data[di] = data[di + 1] = data[di + 2] = data[di + 3] = 0;
+                    } else {
+                        const si = (sy * w + sx) * 4;
+                        data[di] = src[si]; data[di + 1] = src[si + 1]; data[di + 2] = src[si + 2]; data[di + 3] = src[si + 3];
+                    }
+                }
+            }
+            layer.ctx.putImageData(img, 0, 0);
+            this.render();
+        }
+    }
+
+    commitInteractiveSession() {
+        const s = this.interactiveSession;
+        if (!s) return false;
+        const labels = {
+            'volumetric-light': 'Filter: Volumetric Light',
+            'liquify': 'Liquify',
+            'mesh-warp': 'Mesh Warp'
+        };
+        this.interactiveSession = null;
+        this.recordHistory(labels[s.kind] || 'Interactive Filter');
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
+    cancelInteractiveSession() {
+        const s = this.interactiveSession;
+        if (!s) return false;
+        const layer = this.layers.find(l => l.id === s.layerId);
+        if (layer && layer.ctx && s.backupPixels) {
+            const img = layer.ctx.createImageData(layer.width, layer.height);
+            img.data.set(s.backupPixels);
+            layer.ctx.putImageData(img, 0, 0);
+        }
+        this.interactiveSession = null;
+        this.render();
+        this.notifyUI();
+        return true;
+    }
+
+    _handleInteractivePointerDown(docX, docY) {
+        const s = this.interactiveSession;
+        if (!s) return;
+        const layer = this.layers.find(l => l.id === s.layerId);
+        if (!layer) return;
+        s.dragging = true;
+        s.cursorX = docX;
+        s.cursorY = docY;
+        const u = (docX - layer.x) / Math.max(1, layer.width);
+        const v = (docY - layer.y) / Math.max(1, layer.height);
+
+        if (s.kind === 'volumetric-light') {
+            s.params.lightX = Math.max(0, Math.min(1, u));
+            s.params.lightY = Math.max(0, Math.min(1, v));
+            this._refreshInteractivePreview();
+        } else if (s.kind === 'mesh-warp') {
+            let best = -1, bestDist = 0.08;
+            s.params.points.forEach((p, idx) => {
+                const d = Math.hypot(p[0] - u, p[1] - v);
+                if (d < bestDist) { bestDist = d; best = idx; }
+            });
+            s.activePin = best;
+            this.renderOverlay();
+        }
+    }
+
+    _handleInteractivePointerMove(docX, docY) {
+        const s = this.interactiveSession;
+        if (!s) return;
+        const layer = this.layers.find(l => l.id === s.layerId);
+        if (!layer) return;
+        const dx = docX - (s.cursorX || docX);
+        const dy = docY - (s.cursorY || docY);
+        s.cursorX = docX;
+        s.cursorY = docY;
+
+        if (!s.dragging) {
+            if (s.kind === 'liquify') this.renderOverlay();
+            return;
+        }
+        const u = (docX - layer.x) / Math.max(1, layer.width);
+        const v = (docY - layer.y) / Math.max(1, layer.height);
+
+        if (s.kind === 'volumetric-light') {
+            s.params.lightX = Math.max(0, Math.min(1, u));
+            s.params.lightY = Math.max(0, Math.min(1, v));
+            this._refreshInteractivePreview();
+        } else if (s.kind === 'liquify') {
+            this.applyLiquifyDab(docX - layer.x, docY - layer.y, dx, dy, s.params);
+        } else if (s.kind === 'mesh-warp' && s.activePin >= 0) {
+            s.params.points[s.activePin] = [
+                Math.max(-0.25, Math.min(1.25, u)),
+                Math.max(-0.25, Math.min(1.25, v))
+            ];
+            this._refreshInteractivePreview();
+        }
+    }
+
+    _handleInteractivePointerUp() {
+        const s = this.interactiveSession;
+        if (!s) return;
+        s.dragging = false;
+        if (s.kind === 'mesh-warp') {
+            s.activePin = -1;
+            this.renderOverlay();
+        }
+    }
+
+    _renderInteractiveOverlay() {
+        const s = this.interactiveSession;
+        if (!s || !this.overlayCtx) return;
+        const layer = this.layers.find(l => l.id === s.layerId);
+        if (!layer) return;
+        const ctx = this.overlayCtx;
+        ctx.save();
+
+        if (s.kind === 'volumetric-light') {
+            const px = layer.x + s.params.lightX * layer.width;
+            const py = layer.y + s.params.lightY * layer.height;
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(px, py, 12, 0, Math.PI * 2);
+            ctx.stroke();
+            for (let a = 0; a < 8; a++) {
+                const rad = (a * Math.PI) / 4;
+                ctx.beginPath();
+                ctx.moveTo(px + Math.cos(rad) * 16, py + Math.sin(rad) * 16);
+                ctx.lineTo(px + Math.cos(rad) * 26, py + Math.sin(rad) * 26);
+                ctx.stroke();
+            }
+        } else if (s.kind === 'liquify') {
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.arc(s.cursorX, s.cursorY, s.params.radius || 40, 0, Math.PI * 2);
+            ctx.stroke();
+        } else if (s.kind === 'mesh-warp') {
+            const { cols, rows, points, tension } = s.params;
+            const ten = (tension !== undefined ? tension : 0.5) / 3;
+            const toX = (u) => layer.x + u * layer.width;
+            const toY = (v) => layer.y + v * layer.height;
+            const drawBezier = (seq) => {
+                ctx.beginPath();
+                for (let i = 0; i < seq.length - 1; i++) {
+                    const p0 = seq[Math.max(0, i - 1)];
+                    const p1 = seq[i];
+                    const p2 = seq[i + 1];
+                    const p3 = seq[Math.min(seq.length - 1, i + 2)];
+                    const cp1x = toX(p1[0] + (p2[0] - p0[0]) * ten);
+                    const cp1y = toY(p1[1] + (p2[1] - p0[1]) * ten);
+                    const cp2x = toX(p2[0] - (p3[0] - p1[0]) * ten);
+                    const cp2y = toY(p2[1] - (p3[1] - p1[1]) * ten);
+                    if (i === 0) ctx.moveTo(toX(p1[0]), toY(p1[1]));
+                    if (typeof ctx.bezierCurveTo === 'function') {
+                        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, toX(p2[0]), toY(p2[1]));
+                    } else {
+                        ctx.lineTo(toX(p2[0]), toY(p2[1]));
+                    }
+                }
+                ctx.stroke();
+            };
+            ctx.strokeStyle = 'rgba(59, 130, 246, 0.9)';
+            ctx.lineWidth = 1.5;
+            for (let r = 0; r < rows; r++) {
+                const rowPts = [];
+                for (let c = 0; c < cols; c++) rowPts.push(points[r * cols + c]);
+                drawBezier(rowPts);
+            }
+            for (let c = 0; c < cols; c++) {
+                const colPts = [];
+                for (let r = 0; r < rows; r++) colPts.push(points[r * cols + c]);
+                drawBezier(colPts);
+            }
+            if (s.activePin >= 0) {
+                const ar = Math.floor(s.activePin / cols), ac = s.activePin % cols;
+                const p = points[s.activePin];
+                const left = points[ar * cols + Math.max(0, ac - 1)];
+                const right = points[ar * cols + Math.min(cols - 1, ac + 1)];
+                const tx = (right[0] - left[0]) * ten, ty = (right[1] - left[1]) * ten;
+                ctx.strokeStyle = '#fbbf24';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(toX(p[0] - tx), toY(p[1] - ty));
+                ctx.lineTo(toX(p[0] + tx), toY(p[1] + ty));
+                ctx.stroke();
+            }
+            points.forEach((p, idx) => {
+                ctx.fillStyle = idx === s.activePin ? '#f59e0b' : '#3b82f6';
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(toX(p[0]), toY(p[1]), 6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+            });
+        }
+
+        ctx.restore();
     }
 
     // --- Blur Brush Tool (Mac BlurBrush parity) ---

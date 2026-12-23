@@ -20,7 +20,10 @@ use compositor_render::{
     DitherMethod, DitherPalette, GlowEffect, LensEffectsSettings, LiquifyMode, MaskBounds,
     MeshWarpGrid, ShadowEffect, StrokeEffect, StrokePoint, VolumetricLightSettings,
 };
-use compositor_vision::{remove_background, select_subject, VisionSettings};
+use compositor_vision::{
+    delete_vision_model, download_vision_model, list_vision_models, remove_background_auto,
+    select_subject_auto, VisionModelStatus, VisionSettings,
+};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -56,6 +59,11 @@ impl Default for MenuCheckItems {
             items: Mutex::new(HashMap::new()),
         }
     }
+}
+
+#[derive(Default)]
+struct VisionModelState {
+    active_model_id: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1428,12 +1436,24 @@ fn rust_select_subject(
     width: u32,
     height: u32,
     settings: Option<VisionSettings>,
+    vision_state: State<'_, VisionModelState>,
 ) -> Result<tauri::ipc::Response, String> {
     let pixels = BASE64
         .decode(&rgba_base64)
         .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
-    let mask = select_subject(&pixels, width, height, &settings.unwrap_or_default())
-        .map_err(|e| e.to_string())?;
+    let active_id = vision_state
+        .active_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let mask = select_subject_auto(
+        &pixels,
+        width,
+        height,
+        &settings.unwrap_or_default(),
+        active_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(mask))
 }
 
@@ -1443,13 +1463,69 @@ fn rust_remove_background(
     width: u32,
     height: u32,
     settings: Option<VisionSettings>,
+    vision_state: State<'_, VisionModelState>,
 ) -> Result<tauri::ipc::Response, String> {
     let mut pixels = BASE64
         .decode(&rgba_base64)
         .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
-    remove_background(&mut pixels, width, height, &settings.unwrap_or_default())
-        .map_err(|e| e.to_string())?;
+    let active_id = vision_state
+        .active_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    remove_background_auto(
+        &mut pixels,
+        width,
+        height,
+        &settings.unwrap_or_default(),
+        active_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionModelsResponse {
+    pub active_model_id: Option<String>,
+    pub models: Vec<VisionModelStatus>,
+}
+
+#[tauri::command]
+fn vision_list_models(vision_state: State<'_, VisionModelState>) -> VisionModelsResponse {
+    let active_model_id = vision_state
+        .active_model_id
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    VisionModelsResponse {
+        active_model_id,
+        models: list_vision_models(None),
+    }
+}
+
+#[tauri::command]
+async fn vision_download_model(model_id: String) -> Result<VisionModelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || download_vision_model(&model_id, None))
+        .await
+        .map_err(|e| format!("Download task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vision_delete_model(model_id: String) -> Result<(), String> {
+    delete_vision_model(&model_id, None).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vision_set_active_model(
+    model_id: Option<String>,
+    vision_state: State<'_, VisionModelState>,
+) -> Result<Option<String>, String> {
+    if let Ok(mut guard) = vision_state.active_model_id.lock() {
+        *guard = model_id.clone();
+    }
+    Ok(model_id)
 }
 
 /// Inspects a PSD/PSB file natively in Rust and returns full document & layer metadata.
@@ -1962,6 +2038,7 @@ fn build_app_menu(
         true,
         &[
             &item("new-layer", "New Blank Layer", Some("CmdOrCtrl+Shift+N"))?,
+            &item("new-filter-layer", "New Filter Layer…", None)?,
             &item("duplicate-layer", "Duplicate Layer", Some("CmdOrCtrl+J"))?,
             &item("delete-layer", "Delete Layer", None)?,
             &PredefinedMenuItem::separator(app)?,
@@ -2000,6 +2077,7 @@ fn build_app_menu(
             )?,
             &item("select-subject", "Subject", None)?,
             &item("remove-background", "Remove Background", None)?,
+            &item("vision-models", "Vision AI Models…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("select-feather", "Feather…", None)?,
             &item("select-expand", "Expand…", None)?,
@@ -2111,6 +2189,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ProjectWatcherState::default())
         .manage(MenuCheckItems::default())
+        .manage(VisionModelState::default())
         .setup(|app| {
             let check_registry = app.state::<MenuCheckItems>();
             let menu = build_app_menu(app.handle(), &check_registry)?;
@@ -2195,6 +2274,10 @@ pub fn run() {
             rust_resize_bilinear,
             rust_select_subject,
             rust_remove_background,
+            vision_list_models,
+            vision_download_model,
+            vision_delete_model,
+            vision_set_active_model,
             psd_inspect,
             psd_decode_layers,
             rust_apply_clone_stamp,

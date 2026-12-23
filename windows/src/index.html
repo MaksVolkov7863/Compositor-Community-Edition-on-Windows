@@ -72,6 +72,7 @@
                 <div class="menu-item" data-menu="layer">Layer
                     <div class="dropdown-menu">
                         <div class="dropdown-item" onclick="triggerAction('new-layer')">New Blank Layer<span class="shortcut">Ctrl+Shift+N</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('new-filter-layer')">New Filter Layer…</div>
                         <div class="dropdown-item" onclick="triggerAction('duplicate-layer')">Duplicate Layer<span class="shortcut">Ctrl+J</span></div>
                         <div class="dropdown-item" onclick="triggerAction('delete-layer')">Delete Layer<span class="shortcut">Del</span></div>
                         <div class="dropdown-divider"></div>
@@ -96,6 +97,7 @@
                         <div class="dropdown-item" onclick="triggerAction('deselect')">Deselect<span class="shortcut">Ctrl+D</span></div>
                         <div class="dropdown-item" onclick="triggerAction('invert-selection')">Inverse<span class="shortcut">Ctrl+Shift+I</span></div>
                         <div class="dropdown-item" onclick="triggerAction('select-subject')">Subject<span class="shortcut">Ctrl+Alt+A</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('vision-models')">Vision AI Models…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('select-feather')">Feather…</div>
                         <div class="dropdown-item" onclick="triggerAction('select-expand')">Expand…</div>
@@ -1152,6 +1154,65 @@
         </div>
     </div>
 
+    <!-- Non-Destructive Filter Layer Dialog (.comp v16–v25) -->
+    <div class="modal-overlay" id="modalFilterLayer">
+        <div class="modal-dialog" style="width:440px;">
+            <div class="modal-header">
+                <span id="filterLayerModalTitle">New Non-Destructive Filter Layer</span>
+                <button class="modal-close-btn" onclick="closeModal('modalFilterLayer')">×</button>
+            </div>
+            <div class="modal-content">
+                <div class="form-row">
+                    <span class="form-label">Filter Type:</span>
+                    <select id="filterLayerKindSelect" class="option-select" style="flex:1;" onchange="renderFilterLayerParamsUI()">
+                        <option value="pixelate">Pixelate</option>
+                        <option value="rgb-split">RGB Split</option>
+                        <option value="progressive-blur">Progressive Blur</option>
+                        <option value="tonal-contrast">Tonal Contrast</option>
+                        <option value="reduce-noise">Reduce Noise</option>
+                        <option value="retro-print">Retro Print</option>
+                        <option value="lens-effects">Lens Effects</option>
+                        <option value="volumetric-light">Volumetric Light</option>
+                    </select>
+                </div>
+                <div id="filterLayerParamsContainer" style="margin-top:8px;"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalFilterLayer')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmFilterLayerModal()">Save Filter Layer</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Vision AI Neural ONNX Models Manager Dialog -->
+    <div class="modal-overlay" id="modalVisionModels">
+        <div class="modal-dialog" style="width:520px;">
+            <div class="modal-header">
+                <span>Vision AI Models (ONNX / Saliency)</span>
+                <button class="modal-close-btn" onclick="closeModal('modalVisionModels')">×</button>
+            </div>
+            <div class="modal-content">
+                <div id="visionModelsBanner" style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">
+                    Loading model status…
+                </div>
+                <div id="visionModelsList" style="display:flex; flex-direction:column; gap:8px; max-height:280px; overflow-y:auto;"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="selectVisionModel('saliency')">Use Built-in Fast Saliency</button>
+                <button class="btn btn-primary" onclick="closeModal('modalVisionModels')">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Floating Live-Preview Interactive Canvas HUD (Volumetric Light, Liquify, Mesh Warp) -->
+    <div id="interactiveCanvasHud" style="display:none; position:fixed; top:76px; left:50%; transform:translateX(-50%); z-index:950; background:rgba(24,24,27,0.94); border:1px solid #3b82f6; border-radius:8px; padding:8px 14px; box-shadow:0 8px 24px rgba(0,0,0,0.45); align-items:center; gap:12px; color:#f4f4f5; font-size:12px;">
+        <span id="interactiveHudTitle" style="font-weight:700; color:#60a5fa;">LIVE PREVIEW</span>
+        <div id="interactiveHudControls" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;"></div>
+        <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="resetInteractiveHud()">Reset</button>
+        <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="cancelInteractiveHud()">Cancel</button>
+        <button class="btn btn-primary" style="padding:4px 10px; font-size:11px;" onclick="commitInteractiveHud()">Apply</button>
+    </div>
+
     <!-- Camera Raw Filter Dialog -->
     <div class="modal-overlay" id="modalCameraRaw">
         <div class="modal-dialog" style="width:460px; max-height:85vh; display:flex; flex-direction:column;">
@@ -1686,14 +1747,28 @@
 
                 const info = document.createElement('div');
                 info.className = 'layer-info';
+                const fxTag = layer.isFilterLayer
+                    ? `<span style="background:#2563eb; color:#fff; font-size:10px; padding:1px 4px; border-radius:3px; margin-right:4px;">FX</span>`
+                    : '';
                 info.innerHTML = `
-                    <span class="layer-name">${layer.name}</span>
-                    <span class="layer-meta">${layer.blendMode} | ${Math.round(layer.opacity * 100)}%</span>
+                    <span class="layer-name">${fxTag}${layer.name}</span>
+                    <span class="layer-meta">${layer.isFilterLayer ? layer.filterLayerSettings?.kind || 'Filter' : layer.blendMode} | ${Math.round(layer.opacity * 100)}%</span>
                 `;
 
                 item.appendChild(visBtn);
                 item.appendChild(thumb);
                 item.appendChild(info);
+                if (layer.isFilterLayer) {
+                    const editBtn = document.createElement('button');
+                    editBtn.className = 'layer-vis-btn';
+                    editBtn.title = 'Edit Filter Layer Settings';
+                    editBtn.textContent = '⚙';
+                    editBtn.onclick = (e) => {
+                        e.stopPropagation();
+                        openFilterLayerModal(layer.id);
+                    };
+                    item.appendChild(editBtn);
+                }
                 list.appendChild(item);
             }
         }
@@ -2463,6 +2538,235 @@
             else if (res && !res.canceled) engine.notifyStatus(`Couldn't export movie: ${res.error}`);
         }
 
+        // --- Non-Destructive Filter Layer Modal (.comp v16–v25) ---
+        let editingFilterLayerId = null;
+
+        const FILTER_LAYER_SCHEMAS = {
+            'pixelate': [{ key: 'cellSize', label: 'Cell Size (px)', min: 2, max: 64, step: 1, def: 10 }],
+            'rgb-split': [
+                { key: 'distance', label: 'Distance (px)', min: 0, max: 40, step: 1, def: 8 },
+                { key: 'angle', label: 'Angle (°)', min: -180, max: 180, step: 1, def: 0 }
+            ],
+            'progressive-blur': [{ key: 'toRadius', label: 'End Blur (px)', min: 1, max: 16, step: 1, def: 6 }],
+            'tonal-contrast': [
+                { key: 'amount', label: 'Amount', min: 0, max: 2, step: 0.05, def: 0.6 },
+                { key: 'shadows', label: 'Shadows', min: 0, max: 2, step: 0.1, def: 1.0 },
+                { key: 'midtones', label: 'Midtones', min: 0, max: 2, step: 0.1, def: 1.0 },
+                { key: 'highlights', label: 'Highlights', min: 0, max: 2, step: 0.1, def: 1.0 }
+            ],
+            'reduce-noise': [
+                { key: 'strength', label: 'Strength', min: 0, max: 1, step: 0.05, def: 0.5 },
+                { key: 'details', label: 'Detail Keep', min: 0, max: 1, step: 0.05, def: 0.3 }
+            ],
+            'retro-print': [
+                { key: 'dotSize', label: 'Dot Size (px)', min: 2, max: 24, step: 1, def: 6 },
+                { key: 'inkWear', label: 'Ink Wear', min: 0, max: 1, step: 0.05, def: 0.2 }
+            ],
+            'lens-effects': [
+                { key: 'mist', label: 'Mist', min: 0, max: 1.5, step: 0.05, def: 0.4 },
+                { key: 'anamorphicFlare', label: 'Flare', min: 0, max: 2, step: 0.05, def: 0.5 },
+                { key: 'starburst', label: 'Starburst', min: 0, max: 2, step: 0.05, def: 0.3 }
+            ],
+            'volumetric-light': [
+                { key: 'lightX', label: 'Light X (0..1)', min: 0, max: 1, step: 0.05, def: 0.5 },
+                { key: 'lightY', label: 'Light Y (0..1)', min: 0, max: 1, step: 0.05, def: 0.2 },
+                { key: 'exposure', label: 'Exposure', min: 0, max: 2, step: 0.05, def: 0.75 }
+            ]
+        };
+
+        function renderFilterLayerParamsUI(existingParams = null) {
+            const kind = document.getElementById('filterLayerKindSelect').value;
+            const container = document.getElementById('filterLayerParamsContainer');
+            const schema = FILTER_LAYER_SCHEMAS[kind] || [];
+            container.innerHTML = '';
+            for (const f of schema) {
+                const val = existingParams && existingParams[f.key] !== undefined ? existingParams[f.key] : f.def;
+                const row = document.createElement('div');
+                row.className = 'form-row';
+                row.innerHTML = `
+                    <span class="form-label">${f.label}:</span>
+                    <input type="range" data-fl-key="${f.key}" class="option-slider" min="${f.min}" max="${f.max}" step="${f.step}" value="${val}" style="flex:1">
+                    <input type="number" data-fl-num="${f.key}" class="option-input" min="${f.min}" max="${f.max}" step="${f.step}" value="${val}" style="width:60px">
+                `;
+                const range = row.querySelector('input[type="range"]');
+                const num = row.querySelector('input[type="number"]');
+                range.oninput = () => { num.value = range.value; };
+                num.onchange = () => { range.value = num.value; };
+                container.appendChild(row);
+            }
+        }
+
+        function openFilterLayerModal(layerId = null) {
+            editingFilterLayerId = layerId;
+            const kindSel = document.getElementById('filterLayerKindSelect');
+            const title = document.getElementById('filterLayerModalTitle');
+            if (layerId) {
+                const layer = engine.layers.find(l => l.id === layerId);
+                if (!layer || !layer.filterLayerSettings) return;
+                title.textContent = `Edit Filter Layer: ${layer.name}`;
+                kindSel.value = layer.filterLayerSettings.kind;
+                kindSel.disabled = true;
+                renderFilterLayerParamsUI(layer.filterLayerSettings.params);
+            } else {
+                title.textContent = 'New Non-Destructive Filter Layer';
+                kindSel.disabled = false;
+                renderFilterLayerParamsUI(null);
+            }
+            openModal('modalFilterLayer');
+        }
+
+        function confirmFilterLayerModal() {
+            const kind = document.getElementById('filterLayerKindSelect').value;
+            const params = {};
+            document.querySelectorAll('#filterLayerParamsContainer input[data-fl-key]').forEach(el => {
+                params[el.getAttribute('data-fl-key')] = parseFloat(el.value);
+            });
+            if (editingFilterLayerId) {
+                engine.updateFilterLayer(editingFilterLayerId, params);
+            } else {
+                engine.addFilterLayer(kind, params);
+            }
+            editingFilterLayerId = null;
+            closeModal('modalFilterLayer');
+        }
+
+        // --- Vision AI Neural ONNX Models Manager ---
+        async function openVisionModelsModal() {
+            openModal('modalVisionModels');
+            await refreshVisionModelsList();
+        }
+
+        async function refreshVisionModelsList() {
+            const banner = document.getElementById('visionModelsBanner');
+            const list = document.getElementById('visionModelsList');
+            if (!window.compositorRust || !window.compositorRust.listVisionModels) {
+                banner.textContent = 'Running in browser/Electron mode (built-in fast saliency active). Neural ONNX auto-download is available in the native Tauri v2 desktop app.';
+                list.innerHTML = '';
+                return;
+            }
+            const res = await window.compositorRust.listVisionModels();
+            const models = res.models || [];
+            const activeId = res.activeModelId || 'auto';
+            const onnxReady = models.some(m => m.onnxRuntimeCompiled);
+            banner.textContent = `Active engine: ${activeId} | ONNX Runtime: ${onnxReady ? 'Compiled (Ready)' : 'Optional (--features onnx)'}`;
+            list.innerHTML = '';
+            for (const m of models) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px; border:1px solid var(--border-color); border-radius:4px; background:var(--bg-secondary);';
+                const statusBadge = m.installed
+                    ? `<span style="color:#4ade80; font-weight:600;">Installed (${(m.sizeBytes / 1048576).toFixed(1)} MB)</span>`
+                    : `<span style="color:var(--text-secondary);">Not downloaded (~${m.approxMb} MB)</span>`;
+                row.innerHTML = `
+                    <div style="flex:1;">
+                        <div style="font-weight:600; font-size:13px;">${m.name} ${activeId === m.id ? '<span style="color:#60a5fa;">[Active]</span>' : ''}</div>
+                        <div style="font-size:11px; color:var(--text-secondary);">${m.description}</div>
+                        <div style="font-size:11px; margin-top:2px;">${statusBadge}</div>
+                    </div>
+                    <div style="display:flex; gap:6px;"></div>
+                `;
+                const actions = row.lastElementChild;
+                if (!m.installed) {
+                    const dlBtn = document.createElement('button');
+                    dlBtn.className = 'btn btn-primary';
+                    dlBtn.textContent = 'Download';
+                    dlBtn.onclick = async () => {
+                        dlBtn.disabled = true;
+                        dlBtn.textContent = 'Downloading…';
+                        try {
+                            await window.compositorRust.downloadVisionModel(m.id);
+                            await window.compositorRust.setActiveVisionModel(m.id);
+                            engine.notifyStatus(`Downloaded ${m.name} ONNX model.`);
+                        } catch (err) {
+                            engine.notifyStatus(`Download failed: ${err}`);
+                        }
+                        await refreshVisionModelsList();
+                    };
+                    actions.appendChild(dlBtn);
+                } else {
+                    const useBtn = document.createElement('button');
+                    useBtn.className = 'btn btn-secondary';
+                    useBtn.textContent = activeId === m.id ? 'Active' : 'Use';
+                    useBtn.onclick = () => selectVisionModel(m.id);
+                    const delBtn = document.createElement('button');
+                    delBtn.className = 'btn btn-secondary';
+                    delBtn.textContent = 'Delete';
+                    delBtn.onclick = async () => {
+                        await window.compositorRust.deleteVisionModel(m.id);
+                        await refreshVisionModelsList();
+                    };
+                    actions.appendChild(useBtn);
+                    actions.appendChild(delBtn);
+                }
+                list.appendChild(row);
+            }
+        }
+
+        async function selectVisionModel(modelId) {
+            if (window.compositorRust && window.compositorRust.setActiveVisionModel) {
+                await window.compositorRust.setActiveVisionModel(modelId);
+                engine.notifyStatus(`Vision AI engine set to: ${modelId}`);
+                await refreshVisionModelsList();
+            }
+        }
+
+        // --- Live-Preview Interactive Main-Canvas HUD (Volumetric Light, Liquify, Mesh Warp) ---
+        function launchInteractiveCanvasMode(kind) {
+            const ok = engine.startInteractiveSession(kind);
+            if (!ok) {
+                engine.notifyStatus('Select a pixel layer first.');
+                return;
+            }
+            const hud = document.getElementById('interactiveCanvasHud');
+            const title = document.getElementById('interactiveHudTitle');
+            const controls = document.getElementById('interactiveHudControls');
+            controls.innerHTML = '';
+            if (kind === 'volumetric-light') {
+                title.textContent = 'VOLUMETRIC LIGHT — Drag sun on canvas';
+                controls.innerHTML = `
+                    <label>Exposure <input type="range" min="0" max="200" value="75" oninput="engine.updateInteractiveSessionParams({exposure: this.value/100})"></label>
+                    <label>Density <input type="range" min="10" max="150" value="85" oninput="engine.updateInteractiveSessionParams({density: this.value/100})"></label>
+                    <label>Threshold <input type="range" min="0" max="95" value="55" oninput="engine.updateInteractiveSessionParams({threshold: this.value/100})"></label>
+                `;
+            } else if (kind === 'liquify') {
+                title.textContent = 'LIQUIFY — Drag directly on canvas';
+                controls.innerHTML = `
+                    <select class="option-select" onchange="engine.updateInteractiveSessionParams({mode: this.value})">
+                        <option value="push">Push</option>
+                        <option value="bloat">Bloat</option>
+                        <option value="pinch">Pinch</option>
+                        <option value="twirl-cw">Twirl CW</option>
+                        <option value="twirl-ccw">Twirl CCW</option>
+                    </select>
+                    <label>Size <input type="range" min="8" max="150" value="40" oninput="engine.updateInteractiveSessionParams({radius: parseFloat(this.value)})"></label>
+                    <label>Strength <input type="range" min="5" max="100" value="50" oninput="engine.updateInteractiveSessionParams({strength: this.value/100})"></label>
+                `;
+            } else if (kind === 'mesh-warp') {
+                title.textContent = 'MESH WARP — Drag blue Bezier pins on canvas';
+                controls.innerHTML = `
+                    <select class="option-select" onchange="engine.updateInteractiveSessionParams({gridSize: parseInt(this.value, 10)})">
+                        <option value="3" selected>3×3 Grid</option>
+                        <option value="4">4×4 Grid</option>
+                    </select>
+                    <label>Bezier Tension <input type="range" min="0" max="100" value="50" oninput="engine.updateInteractiveSessionParams({tension: this.value/100})"></label>
+                `;
+            }
+            hud.style.display = 'flex';
+        }
+
+        function resetInteractiveHud() {
+            engine.resetInteractiveSession();
+        }
+
+        function cancelInteractiveHud() {
+            engine.cancelInteractiveSession();
+            document.getElementById('interactiveCanvasHud').style.display = 'none';
+        }
+
+        function commitInteractiveHud() {
+            engine.commitInteractiveSession();
+            document.getElementById('interactiveCanvasHud').style.display = 'none';
+        }
+
         function confirmCameraRaw() {
             const settings = {
                 temperature: parseFloat(document.getElementById('crTempVal').value) || 0,
@@ -2601,6 +2905,7 @@
                 case 'group-layers': engine.addGroup(); break;
                 case 'free-transform': setTool('move'); break;
                 case 'new-layer': engine.addLayer(); break;
+                case 'new-filter-layer': openFilterLayerModal(null); break;
                 case 'duplicate-layer': engine.duplicateLayer(); break;
                 case 'delete-layer': engine.deleteActiveLayer(); break;
                 case 'merge-layers': engine.mergeLayers(); break;
@@ -2623,6 +2928,7 @@
                 case 'invert-selection': engine.invertSelection(); break;
                 case 'select-subject': runVision('select'); break;
                 case 'remove-background': runVision('remove'); break;
+                case 'vision-models': openVisionModelsModal(); break;
                 case 'select-feather': openSelectionValueModal('feather'); break;
                 case 'select-expand': openSelectionValueModal('expand'); break;
                 case 'select-contract': openSelectionValueModal('contract'); break;
@@ -2648,9 +2954,9 @@
                 case 'filter-rgb-split': openModal('modalRgbSplit'); break;
                 case 'filter-retro-print': openModal('modalRetroPrint'); break;
                 case 'filter-lens-effects': openModal('modalLensEffects'); break;
-                case 'filter-volumetric-light': openVolumetricLightModal(); break;
-                case 'filter-liquify': openLiquifyModal(); break;
-                case 'filter-mesh-warp': openMeshWarpModal(); break;
+                case 'filter-volumetric-light': launchInteractiveCanvasMode('volumetric-light'); break;
+                case 'filter-liquify': launchInteractiveCanvasMode('liquify'); break;
+                case 'filter-mesh-warp': launchInteractiveCanvasMode('mesh-warp'); break;
                 case 'zoom-fit': engine.fitToScreen(); break;
                 case 'zoom-100': engine.zoomTo(1.0); break;
                 case 'zoom-in': engine.zoomIn(); break;

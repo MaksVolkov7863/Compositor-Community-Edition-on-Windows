@@ -384,6 +384,11 @@
             return new Uint8ClampedArray(buf);
         },
 
+        listVisionModels: () => invoke('vision_list_models'),
+        downloadVisionModel: (modelId) => invoke('vision_download_model', { modelId }),
+        deleteVisionModel: (modelId) => invoke('vision_delete_model', { modelId }),
+        setActiveVisionModel: (modelId) => invoke('vision_set_active_model', { modelId: modelId || null }),
+
         warpPerspective: async (rgba, srcWidth, srcHeight, corners, outWidth, outHeight) => {
             const buf = await invoke('rust_warp_perspective', {
                 rgbaBase64: uint8ToBase64(rgba), srcWidth, srcHeight, corners, outWidth, outHeight

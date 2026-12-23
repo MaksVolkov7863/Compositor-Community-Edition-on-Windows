@@ -146,6 +146,11 @@ class ProjectStore {
                 layerRecord.effects = layer.effects;
             }
 
+            // Non-destructive Filter Layer settings (.comp v16–v25)
+            if (layer.isFilterLayer && layer.filterLayerSettings) {
+                layerRecord.filterLayerSettings = JSON.parse(JSON.stringify(layer.filterLayerSettings));
+            }
+
             // Animated GIF metadata (.comp v17)
             if (layer.gif) {
                 layerRecord.gif = {
@@ -264,6 +269,8 @@ class ProjectStore {
                 shapeType: record.shape ? record.shape.kind : null,
                 shapeCornerRadius: record.shape ? (record.shape.cornerRadius || 0) : 0,
                 effects: record.effects || null,
+                isFilterLayer: !!record.filterLayerSettings,
+                filterLayerSettings: record.filterLayerSettings || null,
                 gif: record.gif || null,
                 movie: record.movie || null
             };

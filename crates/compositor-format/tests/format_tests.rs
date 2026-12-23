@@ -63,6 +63,7 @@ fn test_comp_roundtrip_with_png_asset() {
             shape: None,
             text: None,
             effects: None,
+            filter_layer_settings: None,
             gif: None,
             movie: None,
         }],
@@ -124,6 +125,7 @@ fn test_comp_rejects_path_traversal_and_bad_version() {
         shape: None,
         text: None,
         effects: None,
+        filter_layer_settings: None,
         gif: None,
         movie: None,
     });

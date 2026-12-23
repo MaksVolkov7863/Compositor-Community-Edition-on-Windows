@@ -110,6 +110,11 @@ pub struct CompLayerRecord {
     pub text: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<Value>,
+    #[serde(
+        rename = "filterLayerSettings",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub filter_layer_settings: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gif: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

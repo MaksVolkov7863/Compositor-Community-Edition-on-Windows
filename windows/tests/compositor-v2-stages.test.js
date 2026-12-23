@@ -169,4 +169,90 @@ describe('Compositor 2.x Stage 2 & Stage 3 Pipeline', () => {
         assert.equal(restoredMovie.movie.trimStartSec, 2.0);
         assert.equal(restoredMovie.movie.trimEndSec, 6.0);
     });
+
+    it('Non-destructive Filter Layers apply over composite without mutating base layer and survive .comp roundtrip', async () => {
+        const eng = CompositorEngine.createHeadless(16, 16);
+        const base = eng.getActiveLayer();
+        // Checkerboard 200 / 100 on base layer
+        const img = base.ctx.getImageData(0, 0, 16, 16);
+        for (let y = 0; y < 16; y++) {
+            for (let x = 0; x < 16; x++) {
+                const i = (y * 16 + x) * 4;
+                const v = (x + y) % 2 === 0 ? 200 : 100;
+                img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+            }
+        }
+        base.ctx.putImageData(img, 0, 0);
+        eng.render();
+        assert.equal(eng.ctx.getImageData(0, 0, 16, 16).data[0], 200);
+
+        // Add non-destructive Pixelate Filter Layer (cellSize 4 averages 200/100 -> 150)
+        const fx = eng.addFilterLayer('pixelate', { cellSize: 4 });
+        assert.equal(fx.isFilterLayer, true);
+        // Base pixel layer MUST remain untouched
+        assert.equal(base.ctx.getImageData(0, 0, 16, 16).data[0], 200);
+        // Composite reflects filtered value
+        assert.equal(eng.ctx.getImageData(0, 0, 16, 16).data[0], 150);
+
+        // Hiding filter layer restores original composite immediately
+        fx.visible = false;
+        eng.render();
+        assert.equal(eng.ctx.getImageData(0, 0, 16, 16).data[0], 200);
+        fx.visible = true;
+        eng.updateFilterLayer(fx.id, { cellSize: 8 });
+        assert.equal(fx.filterLayerSettings.params.cellSize, 8);
+
+        // .comp roundtrip preserves filterLayerSettings
+        const zipB64 = await ProjectStore.serializeProject({
+            width: eng.width, height: eng.height, layers: eng.layers, activeLayerId: eng.activeLayerId
+        }, JSZip);
+        const restored = await ProjectStore.deserializeProject(zipB64, JSZip);
+        const restoredFx = restored.layers.find(l => l.isFilterLayer);
+        assert.ok(restoredFx);
+        assert.equal(restoredFx.filterLayerSettings.kind, 'pixelate');
+        assert.equal(restoredFx.filterLayerSettings.params.cellSize, 8);
+    });
+
+    it('Interactive main-canvas sessions (Volumetric Light, Liquify, Mesh Warp) preview, cancel cleanly, and commit', () => {
+        const eng = CompositorEngine.createHeadless(24, 24);
+        const layer = eng.getActiveLayer();
+        const img = layer.ctx.getImageData(0, 0, 24, 24);
+        for (let y = 0; y < 24; y++) {
+            for (let x = 0; x < 24; x++) {
+                const i = (y * 24 + x) * 4;
+                const bright = x >= 10 && x <= 13 && y >= 10 && y <= 13;
+                const v = bright ? 255 : 20;
+                img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+            }
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        const origPixel = layer.ctx.getImageData(0, 0, 24, 24).data[(18 * 24 + 18) * 4];
+        assert.equal(origPixel, 20);
+
+        // 1. Volumetric Light: drag light on canvas -> live preview changes pixel -> cancel restores exact backup
+        assert.equal(eng.startInteractiveSession('volumetric-light', { exposure: 1.0 }), true);
+        eng.pointerDown(12, 12);
+        eng.pointerMove(10, 10);
+        eng.pointerUp();
+        assert.ok(layer.ctx.getImageData(0, 0, 24, 24).data[(18 * 24 + 18) * 4] > 20);
+        assert.equal(eng.cancelInteractiveSession(), true);
+        assert.equal(eng.interactiveSession, null);
+        assert.equal(layer.ctx.getImageData(0, 0, 24, 24).data[(18 * 24 + 18) * 4], 20);
+
+        // 2. Mesh Warp: drag center pin on main canvas -> commit saves to history
+        assert.equal(eng.startInteractiveSession('mesh-warp', { gridSize: 3 }), true);
+        eng.pointerDown(12, 12); // grab center pin (0.5, 0.5)
+        eng.pointerMove(18, 12); // drag right
+        eng.pointerUp();
+        assert.equal(eng.commitInteractiveSession(), true);
+        assert.equal(eng.interactiveSession, null);
+
+        // 3. Liquify: drag directly on main canvas -> commit
+        assert.equal(eng.startInteractiveSession('liquify', { mode: 'bloat', radius: 8, strength: 0.7 }), true);
+        eng.pointerDown(12, 12);
+        eng.pointerMove(14, 12);
+        eng.pointerUp();
+        assert.equal(eng.commitInteractiveSession(), true);
+    });
 });
+

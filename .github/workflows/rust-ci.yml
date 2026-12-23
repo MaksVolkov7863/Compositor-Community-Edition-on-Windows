@@ -83,10 +83,23 @@ jobs:
       - name: Build Tauri v2 Windows Release Binary
         run: cargo build -p compositor-tauri --release
 
-      - name: Upload Native Windows Binary
+      - name: Build Compositor MCP Server Release Binary
+        run: cargo build -p compositor-mcp --release
+
+      - name: Upload Native Windows Binaries
         uses: actions/upload-artifact@v4
         with:
           name: Compositor-Tauri-Windows-x64
-          path: target/release/compositor-tauri.exe
+          path: |
+            target/release/compositor-tauri.exe
+            target/release/compositor-mcp.exe
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Compositor MCP Server Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: Compositor-MCP-Windows-x64
+          path: target/release/compositor-mcp.exe
           if-no-files-found: warn
           retention-days: 30

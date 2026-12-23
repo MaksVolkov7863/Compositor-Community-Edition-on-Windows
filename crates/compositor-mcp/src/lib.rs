@@ -318,6 +318,7 @@ fn execute_tool(name: &str, args: &Value) -> Result<Value, String> {
                     shape: None,
                     text: None,
                     effects: None,
+                    filter_layer_settings: None,
                     gif: None,
                     movie: None,
                 }],

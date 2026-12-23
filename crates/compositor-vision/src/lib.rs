@@ -2,7 +2,14 @@
 //! Provides a fast Rayon saliency backend by default and a `SegmentationBackend` trait
 //! ready for ONNX Runtime / DirectML neural backends (BiRefNet, MODNet).
 
+pub mod models;
+
 use compositor_render::{feather_mask, grow_mask};
+pub use models::{
+    default_models_dir, delete_vision_model, download_vision_model, find_model_spec,
+    is_onnx_compiled, list_vision_models, resolve_installed_model, VisionModelSpec,
+    VisionModelStatus, VISION_MODEL_CATALOG,
+};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -13,6 +20,8 @@ pub enum VisionError {
     NoSubject,
     #[error("Invalid image buffer or dimensions")]
     InvalidInput,
+    #[error("Vision model error: {0}")]
+    ModelError(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -291,4 +300,45 @@ pub fn select_subject_with_model(
     }
     let _ = model_path;
     select_subject(rgba, width, height, settings)
+}
+
+/// Selects the foreground subject using the preferred (or best installed) ONNX model when
+/// compiled with `--features onnx`, otherwise falling back transparently to `SaliencyBackend`.
+pub fn select_subject_auto(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    settings: &VisionSettings,
+    preferred_model_id: Option<&str>,
+) -> Result<Vec<u8>, VisionError> {
+    if let Some((spec, path)) = resolve_installed_model(preferred_model_id, None) {
+        #[cfg(feature = "onnx")]
+        {
+            if let Ok(raw) = OnnxBackend::new(&path, spec.input_size)
+                .detect_raw_mask(rgba, width, height, settings)
+            {
+                return Ok(refine_matte(&raw, width, height, settings));
+            }
+        }
+        let _ = (spec, path);
+    }
+    select_subject(rgba, width, height, settings)
+}
+
+/// Removes the background in-place using the preferred (or best installed) ONNX model,
+/// falling back to `SaliencyBackend`.
+pub fn remove_background_auto(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    settings: &VisionSettings,
+    preferred_model_id: Option<&str>,
+) -> Result<Vec<u8>, VisionError> {
+    let matte = select_subject_auto(rgba, width, height, settings, preferred_model_id)?;
+    rgba.par_chunks_exact_mut(4)
+        .zip(matte.par_iter())
+        .for_each(|(px, &m)| {
+            px[3] = ((px[3] as u32 * m as u32) / 255) as u8;
+        });
+    Ok(matte)
 }
