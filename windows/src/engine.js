@@ -1691,8 +1691,11 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (!this.selection && this._applyRustPixelOp(layer, 'Camera Raw Filter', (rust, px) =>
-            rust.applyCameraRaw(px, settings)
+        const selMask = this.selection && layer.width === this.width && layer.height === this.height && layer.x === 0 && layer.y === 0
+            ? (this.selection.mask || this.selectionMask())
+            : null;
+        if ((!this.selection || selMask) && this._applyRustPixelOp(layer, 'Camera Raw Filter', (rust, px) =>
+            rust.applyCameraRaw(px, settings, selMask)
         )) return;
 
         const temperature = Math.max(-100, Math.min(100, settings.temperature || 0));
@@ -3346,12 +3349,17 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer || !layer.canvas) return false;
 
-        const { VisionSegmentation, VisionFailure } = requireNodeModule('./vision-segmentation', 'Select Subject');
         const ctx = layer.ctx || layer.canvas.getContext('2d');
         const imgData = ctx.getImageData(0, 0, layer.width, layer.height);
-
-        const rawMask = VisionSegmentation.detectSubject(imgData, layer.width, layer.height, settings);
-        const refinedMask = VisionSegmentation.refineMatte(rawMask, imgData, layer.width, layer.height, settings);
+        const rust = this._rustBackend();
+        let refinedMask;
+        if (rust && rust.selectSubject) {
+            refinedMask = await rust.selectSubject(imgData.data, layer.width, layer.height, settings);
+        } else {
+            const { VisionSegmentation } = requireNodeModule('./vision-segmentation', 'Select Subject');
+            const rawMask = VisionSegmentation.detectSubject(imgData, layer.width, layer.height, settings);
+            refinedMask = VisionSegmentation.refineMatte(rawMask, imgData, layer.width, layer.height, settings);
+        }
 
         // Map layer mask to document canvas selection coordinates
         const docMask = new Uint8Array(this.width * this.height);
@@ -3377,6 +3385,7 @@ class CompositorEngine {
         }
 
         if (count === 0) {
+            const { VisionFailure } = requireNodeModule('./vision-segmentation', 'Select Subject');
             throw new VisionFailure();
         }
 
@@ -3399,9 +3408,14 @@ class CompositorEngine {
         const { VisionSegmentation } = requireNodeModule('./vision-segmentation', 'Remove Background');
         const ctx = layer.ctx || layer.canvas.getContext('2d');
         const imgData = ctx.getImageData(0, 0, layer.width, layer.height);
-
-        const rawMask = VisionSegmentation.detectSubject(imgData, layer.width, layer.height, settings);
-        let refinedMask = VisionSegmentation.refineMatte(rawMask, imgData, layer.width, layer.height, settings);
+        const rust = this._rustBackend();
+        let refinedMask;
+        if (rust && rust.selectSubject) {
+            refinedMask = await rust.selectSubject(imgData.data, layer.width, layer.height, settings);
+        } else {
+            const rawMask = VisionSegmentation.detectSubject(imgData, layer.width, layer.height, settings);
+            refinedMask = VisionSegmentation.refineMatte(rawMask, imgData, layer.width, layer.height, settings);
+        }
 
         if (layer.hasMask && layer.maskCanvas) {
             refinedMask = VisionSegmentation.combineWithExisting(refinedMask, layer.maskCanvas, layer.width, layer.height);

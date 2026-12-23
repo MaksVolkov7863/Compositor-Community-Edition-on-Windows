@@ -1,14 +1,20 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
-use compositor_format::{decode_image_file, encode_tiff, CompDocument, CompManifest, CompPackage};
-use compositor_render::{
-    apply_add_noise, apply_bloom_glow, apply_camera_raw, apply_color_overlay, apply_dither,
-    apply_exposure, apply_film_grain, apply_gaussian_blur, apply_gradient_map,
-    apply_hue_saturation, apply_inner_glow, apply_levels, apply_motion_blur, apply_outer_glow,
-    apply_scanlines, apply_sharpen, apply_vignette, blend_pixels, invert, CameraRawSettings,
-    ColorOverlayEffect, CurvesSettings, DistortWarp, DitherMethod, DitherPalette, GlowEffect,
+use compositor_format::{
+    decode_image_file, encode_tiff, read_psd, CompDocument, CompManifest, CompPackage,
 };
+use compositor_render::{
+    apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_color_overlay,
+    apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure, apply_film_grain,
+    apply_gaussian_blur, apply_gradient_map, apply_hue_saturation, apply_inner_glow,
+    apply_inner_shadow, apply_levels, apply_motion_blur, apply_outer_glow, apply_scanlines,
+    apply_sharpen, apply_spot_healing, apply_stroke, apply_vignette, blend_pixels,
+    blend_with_selection_mask, calculate_trim_rect, invert, magic_wand_select,
+    resize_rgba_bilinear, CameraRawSettings, ColorOverlayEffect, CurvesSettings, DistortWarp,
+    DitherMethod, DitherPalette, GlowEffect, MaskBounds, ShadowEffect, StrokeEffect,
+};
+use compositor_vision::{remove_background, select_subject, VisionSettings};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -912,6 +918,348 @@ fn rust_warp_perspective(
     Ok(tauri::ipc::Response::new(warped))
 }
 
+#[tauri::command]
+fn rust_apply_stroke(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    effect: StrokeEffect,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_stroke(&mut pixels, width, height, &effect);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_drop_shadow(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    effect: ShadowEffect,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_drop_shadow(&mut pixels, width, height, &effect);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_inner_shadow(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    effect: ShadowEffect,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_inner_shadow(&mut pixels, width, height, &effect);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_magic_wand(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    start_x: u32,
+    start_y: u32,
+    tolerance: u8,
+    contiguous: bool,
+) -> Result<tauri::ipc::Response, String> {
+    let pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    let mask = magic_wand_select(
+        &pixels, width, height, start_x, start_y, tolerance, contiguous,
+    );
+    Ok(tauri::ipc::Response::new(mask))
+}
+
+#[tauri::command]
+fn rust_apply_blur_brush(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    strength: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_blur_brush(&mut pixels, width, height, cx, cy, radius, strength);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_spot_healing(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    apply_spot_healing(&mut pixels, width, height, cx, cy, radius);
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_apply_content_aware_fill(
+    rgba_base64: String,
+    mask_base64: String,
+    width: u32,
+    height: u32,
+    iterations: Option<usize>,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    let mask = BASE64
+        .decode(&mask_base64)
+        .map_err(|e| format!("Invalid mask base64: {e}"))?;
+    apply_content_aware_fill(&mut pixels, width, height, &mask, iterations.unwrap_or(24));
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+#[tauri::command]
+fn rust_calculate_trim_rect(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    tolerance: u8,
+) -> Result<Option<MaskBounds>, String> {
+    let pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    Ok(calculate_trim_rect(&pixels, width, height, tolerance))
+}
+
+#[tauri::command]
+fn rust_resize_bilinear(
+    rgba_base64: String,
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    let resized = resize_rgba_bilinear(&pixels, src_w, src_h, dst_w, dst_h);
+    Ok(tauri::ipc::Response::new(resized))
+}
+
+#[tauri::command]
+fn rust_select_subject(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    settings: Option<VisionSettings>,
+) -> Result<tauri::ipc::Response, String> {
+    let pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    let mask = select_subject(&pixels, width, height, &settings.unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(mask))
+}
+
+#[tauri::command]
+fn rust_remove_background(
+    rgba_base64: String,
+    width: u32,
+    height: u32,
+    settings: Option<VisionSettings>,
+) -> Result<tauri::ipc::Response, String> {
+    let mut pixels = BASE64
+        .decode(&rgba_base64)
+        .map_err(|e| format!("Invalid RGBA base64: {e}"))?;
+    remove_background(&mut pixels, width, height, &settings.unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
+/// Inspects a PSD/PSB file natively in Rust and returns full document & layer metadata.
+#[tauri::command]
+fn psd_inspect(file_path: String) -> Result<serde_json::Value, String> {
+    let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
+    let doc = read_psd(&bytes).map_err(|e| e.to_string())?;
+    serde_json::to_value(&doc).map_err(|e| e.to_string())
+}
+
+/// Zero-base64 binary IPC command: accepts raw RGBA8 bytes in `RequestBody::Raw`
+/// (with optional trailing selection mask when `mask_len > 0`) and filter params in
+/// the `x-compositor-op` JSON header, returning raw RGBA8 bytes in `tauri::ipc::Response`.
+#[tauri::command]
+fn rust_apply_filter_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let raw = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err(
+                "rust_apply_filter_raw requires raw binary ArrayBuffer/Uint8Array body".into(),
+            )
+        }
+    };
+
+    let op_header = request
+        .headers()
+        .get("x-compositor-op")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing x-compositor-op JSON header".to_string())?;
+
+    let spec: serde_json::Value = serde_json::from_str(op_header)
+        .map_err(|e| format!("Invalid x-compositor-op JSON: {e}"))?;
+
+    let op = spec["op"]
+        .as_str()
+        .ok_or_else(|| "Missing 'op' field in x-compositor-op".to_string())?;
+    let width = spec["width"].as_u64().unwrap_or(0) as u32;
+    let height = spec["height"].as_u64().unwrap_or(0) as u32;
+    let mask_len = spec["maskLen"].as_u64().unwrap_or(0) as usize;
+
+    let pixel_len = raw
+        .len()
+        .checked_sub(mask_len)
+        .ok_or_else(|| "maskLen exceeds raw payload length".to_string())?;
+    let mut pixels = raw[..pixel_len].to_vec();
+    let original = if mask_len > 0 {
+        Some(pixels.clone())
+    } else {
+        None
+    };
+
+    match op {
+        "levels" => apply_levels(
+            &mut pixels,
+            spec["blackPoint"].as_f64().unwrap_or(0.0) as f32,
+            spec["gamma"].as_f64().unwrap_or(1.0) as f32,
+            spec["whitePoint"].as_f64().unwrap_or(255.0) as f32,
+            spec["outBlack"].as_f64().unwrap_or(0.0) as f32,
+            spec["outWhite"].as_f64().unwrap_or(255.0) as f32,
+        ),
+        "curves" => {
+            let settings: CurvesSettings = serde_json::from_value(spec["settings"].clone())
+                .map_err(|e| format!("Invalid curves settings: {e}"))?;
+            settings.apply_to_rgba(&mut pixels);
+        }
+        "camera_raw" => {
+            let settings: CameraRawSettings =
+                serde_json::from_value(spec["settings"].clone()).unwrap_or_default();
+            apply_camera_raw(&mut pixels, &settings);
+        }
+        "gaussian_blur" => apply_gaussian_blur(
+            &mut pixels,
+            width,
+            height,
+            spec["radius"].as_f64().unwrap_or(5.0) as f32,
+            spec["preserveTransparency"].as_bool().unwrap_or(true),
+        ),
+        "motion_blur" => apply_motion_blur(
+            &mut pixels,
+            width,
+            height,
+            spec["angle"].as_f64().unwrap_or(0.0) as f32,
+            spec["distance"].as_f64().unwrap_or(10.0) as f32,
+        ),
+        "film_grain" => apply_film_grain(
+            &mut pixels,
+            width,
+            height,
+            spec["amount"].as_f64().unwrap_or(25.0) as f32,
+            spec["size"].as_f64().unwrap_or(1.5) as f32,
+            spec["roughness"].as_f64().unwrap_or(50.0) as f32,
+        ),
+        "add_noise" => apply_add_noise(
+            &mut pixels,
+            spec["amount"].as_f64().unwrap_or(20.0) as f32,
+            spec["seed"].as_u64().unwrap_or(0x1234_5678),
+        ),
+        "exposure" => apply_exposure(
+            &mut pixels,
+            spec["exposure"].as_f64().unwrap_or(0.0) as f32,
+            spec["offset"].as_f64().unwrap_or(0.0) as f32,
+            spec["gamma"].as_f64().unwrap_or(1.0) as f32,
+        ),
+        "hue_saturation" => apply_hue_saturation(
+            &mut pixels,
+            spec["hueShift"].as_f64().unwrap_or(0.0) as f32,
+            spec["satShift"].as_f64().unwrap_or(0.0) as f32,
+            spec["lightShift"].as_f64().unwrap_or(0.0) as f32,
+        ),
+        "invert" => invert(&mut pixels),
+        "sharpen" => apply_sharpen(
+            &mut pixels,
+            width,
+            height,
+            spec["amount"].as_f64().unwrap_or(0.5) as f32,
+        ),
+        "vignette" => apply_vignette(
+            &mut pixels,
+            width,
+            height,
+            spec["amount"].as_f64().unwrap_or(0.5) as f32,
+            spec["radius"].as_f64().unwrap_or(0.8) as f32,
+            spec["roundness"].as_f64().unwrap_or(1.0) as f32,
+        ),
+        "bloom_glow" => apply_bloom_glow(
+            &mut pixels,
+            spec["threshold"].as_f64().unwrap_or(180.0) as f32,
+            spec["intensity"].as_f64().unwrap_or(0.6) as f32,
+        ),
+        "scanlines" => apply_scanlines(
+            &mut pixels,
+            width,
+            height,
+            spec["spacing"].as_u64().unwrap_or(4) as usize,
+            spec["lineWidth"].as_u64().unwrap_or(1) as usize,
+            spec["intensity"].as_f64().unwrap_or(0.5) as f32,
+            spec["horizontal"].as_bool().unwrap_or(true),
+            spec["glow"].as_f64().unwrap_or(0.0) as f32,
+            spec["blackLevel"].as_f64().unwrap_or(0.0) as f32,
+        ),
+        "dither" => {
+            let m = match spec["method"].as_str().unwrap_or("bayer4") {
+                "bayer2" => DitherMethod::Bayer2,
+                "bayer8" => DitherMethod::Bayer8,
+                "floyd-steinberg" => DitherMethod::FloydSteinberg,
+                "atkinson" => DitherMethod::Atkinson,
+                _ => DitherMethod::Bayer4,
+            };
+            let p = match spec["palette"].as_str().unwrap_or("mono") {
+                "gray2" => DitherPalette::Gray2,
+                "color4" => DitherPalette::Color4,
+                _ => DitherPalette::Mono,
+            };
+            apply_dither(
+                &mut pixels,
+                width,
+                height,
+                m,
+                p,
+                spec["spread"].as_f64().unwrap_or(64.0) as f32,
+                spec["chunky"].as_u64().unwrap_or(1) as usize,
+            );
+        }
+        other => return Err(format!("Unknown raw filter op: {other}")),
+    }
+
+    if let Some(orig) = original {
+        let mask = &raw[pixel_len..];
+        blend_with_selection_mask(&orig, &mut pixels, mask);
+    }
+
+    Ok(tauri::ipc::Response::new(pixels))
+}
+
 fn build_app_menu(
     app: &AppHandle,
     check_registry: &MenuCheckItems,
@@ -1198,6 +1546,19 @@ pub fn run() {
             rust_apply_outer_glow,
             rust_apply_inner_glow,
             rust_warp_perspective,
+            rust_apply_stroke,
+            rust_apply_drop_shadow,
+            rust_apply_inner_shadow,
+            rust_magic_wand,
+            rust_apply_blur_brush,
+            rust_apply_spot_healing,
+            rust_apply_content_aware_fill,
+            rust_calculate_trim_rect,
+            rust_resize_bilinear,
+            rust_select_subject,
+            rust_remove_background,
+            psd_inspect,
+            rust_apply_filter_raw,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Compositor Tauri application");

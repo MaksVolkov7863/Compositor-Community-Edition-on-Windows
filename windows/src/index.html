@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; worker-src 'self' blob:">
     <title>Compositor</title>
     <link rel="stylesheet" href="app.css">
     <!-- JSZip for .comp project packaging, bundled with the app (works offline) -->
@@ -11,7 +11,7 @@
 </head>
 <body>
     <!-- Titlebar with Application Menus -->
-    <div class="titlebar">
+    <div class="titlebar" data-tauri-drag-region>
         <div class="titlebar-left">
             <img src="assets/icon.png" alt="Compositor" class="app-icon">
             <span class="app-title">Compositor</span>

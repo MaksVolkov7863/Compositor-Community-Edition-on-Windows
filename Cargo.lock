@@ -560,12 +560,23 @@ dependencies = [
  "compositor-core",
  "compositor-format",
  "compositor-render",
+ "compositor-vision",
  "notify",
  "rfd",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+]
+
+[[package]]
+name = "compositor-vision"
+version = "1.3.3"
+dependencies = [
+ "compositor-render",
+ "rayon",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

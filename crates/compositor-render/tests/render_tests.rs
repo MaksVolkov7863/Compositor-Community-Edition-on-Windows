@@ -222,3 +222,84 @@ fn test_distort_warp_and_layer_effects() {
     apply_inner_glow(&mut glow_canvas, 5, 5, &glow);
     assert_eq!(glow_canvas[center + 3], 255);
 }
+
+#[test]
+fn test_stroke_shadows_and_tools() {
+    use compositor_render::{
+        apply_blur_brush, apply_content_aware_fill, apply_drop_shadow, apply_inner_shadow,
+        apply_spot_healing, apply_stroke, blend_with_selection_mask, calculate_trim_rect,
+        magic_wand_select, resize_rgba_bilinear, ShadowEffect, StrokeEffect,
+    };
+
+    // Stroke (outside) around a center pixel
+    let mut canvas = vec![0u8; 5 * 5 * 4];
+    let c = (2 * 5 + 2) * 4;
+    canvas[c..c + 4].copy_from_slice(&[255, 255, 255, 255]);
+    apply_stroke(
+        &mut canvas,
+        5,
+        5,
+        &StrokeEffect {
+            size: 1.0,
+            red: 1.0,
+            green: 0.0,
+            blue: 0.0,
+            opacity: 1.0,
+            inside: false,
+            enabled: true,
+        },
+    );
+    let left = (2 * 5 + 1) * 4;
+    assert_eq!(&canvas[left..left + 4], &[255, 0, 0, 255]);
+
+    // Drop Shadow & Inner Shadow
+    let shadow = ShadowEffect {
+        angle: 0.0,
+        distance: 1.0,
+        blur: 1.0,
+        red: 0.0,
+        green: 0.0,
+        blue: 0.0,
+        opacity: 0.5,
+        enabled: true,
+    };
+    apply_drop_shadow(&mut canvas, 5, 5, &shadow);
+    apply_inner_shadow(&mut canvas, 5, 5, &shadow);
+    assert_eq!(canvas[c + 3], 255);
+
+    // Selection-mask blending
+    let orig = [10u8, 10, 10, 255, 10, 10, 10, 255];
+    let mut filt = [210u8, 210, 210, 255, 210, 210, 210, 255];
+    blend_with_selection_mask(&orig, &mut filt, &[0, 255]);
+    assert_eq!(&filt[0..4], &[10, 10, 10, 255]);
+    assert_eq!(&filt[4..8], &[210, 210, 210, 255]);
+
+    // Magic Wand
+    let mut wand_img = vec![0u8; 4 * 4 * 4];
+    for y in 0..4 {
+        for x in 0..4 {
+            let i = (y * 4 + x) * 4;
+            let v = if x < 2 { 50 } else { 200 };
+            wand_img[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let wand_mask = magic_wand_select(&wand_img, 4, 4, 0, 0, 10, true);
+    assert_eq!(wand_mask[0], 255);
+    assert_eq!(wand_mask[3], 0);
+
+    // Trim Rect
+    let mut trim_img = vec![0u8; 6 * 6 * 4];
+    let ti = (2 * 6 + 3) * 4;
+    trim_img[ti..ti + 4].copy_from_slice(&[255, 0, 0, 255]);
+    let trim = calculate_trim_rect(&trim_img, 6, 6, 0).expect("trim rect");
+    assert_eq!((trim.x, trim.y, trim.width, trim.height), (3, 2, 1, 1));
+
+    // Blur Brush, Spot Healing, Content-Aware Fill, Resize Bilinear
+    let mut work = [120u8, 140, 160, 255].repeat(64);
+    apply_blur_brush(&mut work, 8, 8, 4.0, 4.0, 3.0, 0.8);
+    apply_spot_healing(&mut work, 8, 8, 4.0, 4.0, 2.0);
+    let fill_mask = vec![0u8; 64];
+    apply_content_aware_fill(&mut work, 8, 8, &fill_mask, 8);
+    let resized = resize_rgba_bilinear(&work, 8, 8, 4, 4);
+    assert_eq!(resized.len(), 4 * 4 * 4);
+}

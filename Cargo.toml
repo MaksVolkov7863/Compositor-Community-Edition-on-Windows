@@ -3,6 +3,7 @@ members = [
     "crates/compositor-core",
     "crates/compositor-render",
     "crates/compositor-format",
+    "crates/compositor-vision",
     "src-tauri",
 ]
 resolver = "2"

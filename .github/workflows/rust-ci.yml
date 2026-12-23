@@ -9,6 +9,8 @@ on:
     paths:
       - 'crates/**'
       - 'src-tauri/**'
+      - 'scripts/rust-parity-check.js'
+      - 'windows/src/**'
       - 'Cargo.toml'
       - '.github/workflows/rust-ci.yml'
   pull_request:
@@ -19,6 +21,8 @@ on:
     paths:
       - 'crates/**'
       - 'src-tauri/**'
+      - 'scripts/rust-parity-check.js'
+      - 'windows/src/**'
       - 'Cargo.toml'
       - '.github/workflows/rust-ci.yml'
   workflow_dispatch:
@@ -28,7 +32,7 @@ permissions:
 
 jobs:
   rust-check-and-build:
-    name: Build & Test Rust Engine + Tauri v2 (Windows)
+    name: Build, Test & Parity Verify (Windows)
     runs-on: windows-latest
 
     steps:
@@ -39,6 +43,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Cache Cargo registry & build cache
         uses: actions/cache@v4
@@ -53,14 +62,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Install Windows JS runtime dependencies
+        run: npm --prefix windows install --omit=dev --no-audit --no-fund
+
       - name: Check code formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Workspace Tests
+      - name: Run Rust Workspace Tests
         run: cargo test --workspace --verbose
 
       - name: Run Clippy Linter
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Cross-Language JS vs Rust Parity Check
+        run: node scripts/rust-parity-check.js
+
+      - name: Run Windows JS Unit Tests
+        run: npm --prefix windows test
 
       - name: Build Tauri v2 Windows Release Binary
         run: cargo build -p compositor-tauri --release

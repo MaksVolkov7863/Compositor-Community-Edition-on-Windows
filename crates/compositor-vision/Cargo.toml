@@ -1,0 +1,12 @@
+[package]
+name = "compositor-vision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Subject segmentation (Select Subject / Remove Background) and matte refinement for Compositor"
+
+[dependencies]
+compositor-render = { path = "../compositor-render" }
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"

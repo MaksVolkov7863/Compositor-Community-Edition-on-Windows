@@ -1,5 +1,5 @@
 //! High-performance rendering pipeline, Rayon blending, COW tiles, curves, filters,
-//! Camera Raw, perspective warp, layer effects, and selection masks.
+//! Camera Raw, perspective warp, layer effects, tools, and selection masks.
 
 pub mod blend;
 pub mod camera_raw;
@@ -8,13 +8,15 @@ pub mod effects;
 pub mod filters;
 pub mod selection;
 pub mod tile;
+pub mod tools;
 pub mod warp;
 
 pub use blend::{blend_pixels, blend_pixels_simd};
 pub use camera_raw::{apply_camera_raw, CameraRawSettings};
 pub use curves::{CurvePoint, CurvesSettings};
 pub use effects::{
-    apply_color_overlay, apply_inner_glow, apply_outer_glow, ColorOverlayEffect, GlowEffect,
+    apply_color_overlay, apply_drop_shadow, apply_inner_glow, apply_inner_shadow, apply_outer_glow,
+    apply_stroke, ColorOverlayEffect, GlowEffect, ShadowEffect, StrokeEffect,
 };
 pub use filters::{
     adjust_brightness_contrast, apply_add_noise, apply_bloom_glow, apply_dither, apply_exposure,
@@ -26,4 +28,8 @@ pub use selection::{
     feather_mask, grow_mask, invert_mask, mask_bounds, rasterize_polygon, MaskBounds,
 };
 pub use tile::{Tile, TileCoord, TileMap, TILE_BYTES, TILE_SIZE};
+pub use tools::{
+    apply_blur_brush, apply_content_aware_fill, apply_spot_healing, blend_with_selection_mask,
+    calculate_trim_rect, magic_wand_select, resize_rgba_bilinear,
+};
 pub use warp::{DistortWarp, Homography};

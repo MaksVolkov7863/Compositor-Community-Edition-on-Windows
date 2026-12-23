@@ -167,3 +167,270 @@ pub fn apply_inner_glow(pixels: &mut [u8], width: u32, height: u32, effect: &Glo
             px[2] = (px[2] as f32 * inv + gb * factor).round().clamp(0.0, 255.0) as u8;
         });
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StrokeEffect {
+    pub size: f32,
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
+    pub opacity: f32,
+    #[serde(default)]
+    pub inside: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl StrokeEffect {
+    pub fn is_valid(&self) -> bool {
+        self.size.is_finite()
+            && (0.0..=500.0).contains(&self.size)
+            && (0.0..=1.0).contains(&self.opacity)
+            && (0.0..=1.0).contains(&self.red)
+            && (0.0..=1.0).contains(&self.green)
+            && (0.0..=1.0).contains(&self.blue)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShadowEffect {
+    pub angle: f32,
+    pub distance: f32,
+    pub blur: f32,
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
+    pub opacity: f32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl ShadowEffect {
+    pub fn is_valid(&self) -> bool {
+        self.angle.is_finite()
+            && self.distance.is_finite()
+            && self.distance >= 0.0
+            && self.blur.is_finite()
+            && self.blur >= 0.0
+            && (0.0..=1.0).contains(&self.opacity)
+            && (0.0..=1.0).contains(&self.red)
+            && (0.0..=1.0).contains(&self.green)
+            && (0.0..=1.0).contains(&self.blue)
+    }
+}
+
+/// Renders an outside or inside Stroke around non-transparent pixels in-place.
+pub fn apply_stroke(pixels: &mut [u8], width: u32, height: u32, effect: &StrokeEffect) {
+    if !effect.enabled || !effect.is_valid() || effect.opacity <= 0.0 || effect.size <= 0.0 {
+        return;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let r = effect.size.ceil() as isize;
+    let r_sq = (effect.size * effect.size) as f64;
+    let src = pixels.to_vec();
+
+    let sr = (effect.red * 255.0).round().clamp(0.0, 255.0) as u8;
+    let sg = (effect.green * 255.0).round().clamp(0.0, 255.0) as u8;
+    let sb = (effect.blue * 255.0).round().clamp(0.0, 255.0) as u8;
+    let op = effect.opacity;
+
+    pixels
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let a = src[i + 3];
+                let out_i = x * 4;
+
+                let mut hit = false;
+                if effect.inside {
+                    if a > 0 {
+                        'outer_in: for dy in -r..=r {
+                            let ny = y as isize + dy;
+                            for dx in -r..=r {
+                                if (dx * dx + dy * dy) as f64 > r_sq {
+                                    continue;
+                                }
+                                let nx = x as isize + dx;
+                                if nx < 0
+                                    || nx >= w as isize
+                                    || ny < 0
+                                    || ny >= h as isize
+                                    || src[(ny as usize * w + nx as usize) * 4 + 3] == 0
+                                {
+                                    hit = true;
+                                    break 'outer_in;
+                                }
+                            }
+                        }
+                    }
+                } else if a == 0 {
+                    'outer_out: for dy in -r..=r {
+                        let ny = y as isize + dy;
+                        if ny < 0 || ny >= h as isize {
+                            continue;
+                        }
+                        for dx in -r..=r {
+                            if (dx * dx + dy * dy) as f64 > r_sq {
+                                continue;
+                            }
+                            let nx = x as isize + dx;
+                            if nx >= 0
+                                && nx < w as isize
+                                && src[(ny as usize * w + nx as usize) * 4 + 3] > 0
+                            {
+                                hit = true;
+                                break 'outer_out;
+                            }
+                        }
+                    }
+                }
+
+                if hit {
+                    if effect.inside {
+                        let inv = 1.0 - op;
+                        row[out_i] = (src[i] as f32 * inv + sr as f32 * op).round() as u8;
+                        row[out_i + 1] = (src[i + 1] as f32 * inv + sg as f32 * op).round() as u8;
+                        row[out_i + 2] = (src[i + 2] as f32 * inv + sb as f32 * op).round() as u8;
+                    } else {
+                        row[out_i] = sr;
+                        row[out_i + 1] = sg;
+                        row[out_i + 2] = sb;
+                        row[out_i + 3] = (op * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        });
+}
+
+/// Renders a Drop Shadow behind the layer in-place.
+pub fn apply_drop_shadow(pixels: &mut [u8], width: u32, height: u32, effect: &ShadowEffect) {
+    if !effect.enabled || !effect.is_valid() || effect.opacity <= 0.0 {
+        return;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let rad = effect.angle.to_radians();
+    let ox = (rad.cos() * effect.distance).round() as isize;
+    let oy = (rad.sin() * effect.distance).round() as isize;
+
+    let sr = (effect.red * 255.0).round().clamp(0.0, 255.0) as u8;
+    let sg = (effect.green * 255.0).round().clamp(0.0, 255.0) as u8;
+    let sb = (effect.blue * 255.0).round().clamp(0.0, 255.0) as u8;
+
+    let mut shadow = vec![0u8; pixels.len()];
+    shadow
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let sy = y as isize - oy;
+            if sy < 0 || sy >= h as isize {
+                return;
+            }
+            for x in 0..w {
+                let sx = x as isize - ox;
+                if sx < 0 || sx >= w as isize {
+                    continue;
+                }
+                let src_a = pixels[(sy as usize * w + sx as usize) * 4 + 3];
+                if src_a > 0 {
+                    let o = x * 4;
+                    row[o] = sr;
+                    row[o + 1] = sg;
+                    row[o + 2] = sb;
+                    row[o + 3] = src_a;
+                }
+            }
+        });
+
+    if effect.blur > 0.05 {
+        apply_gaussian_blur(&mut shadow, width, height, effect.blur, false);
+    }
+
+    let op = effect.opacity;
+    pixels
+        .par_chunks_exact_mut(4)
+        .zip(shadow.par_chunks_exact(4))
+        .for_each(|(dst, sh)| {
+            let ba = (sh[3] as f32 / 255.0) * op;
+            if ba <= 0.0 {
+                return;
+            }
+            let sa = dst[3] as f32 / 255.0;
+            let out_a = sa + ba * (1.0 - sa);
+            if out_a > 0.0 {
+                let inv_sa = 1.0 - sa;
+                for c in 0..3 {
+                    let v = (dst[c] as f32 * sa + sh[c] as f32 * ba * inv_sa) / out_a;
+                    dst[c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+                dst[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+}
+
+/// Renders an Inner Shadow inside the layer's alpha silhouette in-place.
+pub fn apply_inner_shadow(pixels: &mut [u8], width: u32, height: u32, effect: &ShadowEffect) {
+    if !effect.enabled || !effect.is_valid() || effect.opacity <= 0.0 {
+        return;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let rad = effect.angle.to_radians();
+    let ox = (rad.cos() * effect.distance).round() as isize;
+    let oy = (rad.sin() * effect.distance).round() as isize;
+
+    let mut inv_alpha = vec![0u8; pixels.len()];
+    inv_alpha
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for x in 0..w {
+                let sx = x as isize - ox;
+                let sy = y as isize - oy;
+                let sample_a = if sx >= 0 && sx < w as isize && sy >= 0 && sy < h as isize {
+                    pixels[(sy as usize * w + sx as usize) * 4 + 3]
+                } else {
+                    0
+                };
+                row[x * 4 + 3] = 255 - sample_a;
+            }
+        });
+
+    if effect.blur > 0.05 {
+        apply_gaussian_blur(&mut inv_alpha, width, height, effect.blur, false);
+    }
+
+    let sr = effect.red * 255.0;
+    let sg = effect.green * 255.0;
+    let sb = effect.blue * 255.0;
+    let op = effect.opacity;
+
+    pixels
+        .par_chunks_exact_mut(4)
+        .zip(inv_alpha.par_chunks_exact(4))
+        .for_each(|(px, sh)| {
+            if px[3] == 0 {
+                return;
+            }
+            let f = ((sh[3] as f32 / 255.0) * op).clamp(0.0, 1.0);
+            if f <= 0.0 {
+                return;
+            }
+            let inv = 1.0 - f;
+            px[0] = (px[0] as f32 * inv + sr * f).round().clamp(0.0, 255.0) as u8;
+            px[1] = (px[1] as f32 * inv + sg * f).round().clamp(0.0, 255.0) as u8;
+            px[2] = (px[2] as f32 * inv + sb * f).round().clamp(0.0, 255.0) as u8;
+        });
+}

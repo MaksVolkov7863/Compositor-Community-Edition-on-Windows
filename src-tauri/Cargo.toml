@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 compositor-core = { path = "../crates/compositor-core" }
 compositor-format = { path = "../crates/compositor-format" }
 compositor-render = { path = "../crates/compositor-render" }
+compositor-vision = { path = "../crates/compositor-vision" }
 tauri = { version = "2", features = ["devtools"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
