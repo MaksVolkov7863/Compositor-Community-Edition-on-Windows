@@ -37,8 +37,9 @@ pub use filters::{
     DitherMethod, DitherPalette,
 };
 pub use filters_v2::{
-    apply_pixelate, apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
-    apply_tonal_contrast,
+    apply_black_and_white, apply_color_balance, apply_lens_correction, apply_pixelate,
+    apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
+    apply_rim_light, apply_tonal_contrast,
 };
 pub use lens::{
     apply_anamorphic_flare, apply_bokeh, apply_lens_effects, apply_mist, apply_prism,

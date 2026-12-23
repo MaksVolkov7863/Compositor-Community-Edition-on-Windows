@@ -126,25 +126,36 @@
                 </div>
                 <div class="menu-item" data-menu="filter">Filter
                     <div class="dropdown-menu">
+                        <div class="dropdown-item" onclick="triggerAction('filter-last')">Last Filter<span class="shortcut">Ctrl+Alt+F</span></div>
+                        <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-camera-raw')">Camera Raw Filter…<span class="shortcut">Ctrl+Shift+A</span></div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-gaussian-blur')">Gaussian Blur…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-motion-blur')">Motion Blur…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-progressive-blur')">Progressive Blur…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-sharpen')">Sharpen…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-tonal-contrast')">Tonal Contrast…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-reduce-noise')">Reduce Noise…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-add-noise')">Add Noise…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-film-grain')">Film Grain…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-exposure')">Exposure…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-black-white')">Black &amp; White…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-color-balance')">Color Balance…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-gradient-map')">Gradient Map</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-vignette')">Vignette…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-bloom-glow')">Bloom / Glow…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-rim-light')">Rim Light…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-lens-correction')">Lens Correction…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-lens-effects')">Lens Effects…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-volumetric-light')">Volumetric Light…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-pixelate')">Pixelate…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-rgb-split')">RGB Split…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-dither')">Dither…</div>
+                        <div class="dropdown-item" onclick="triggerAction('filter-scanlines')">Scanlines…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-retro-print')">Retro Print…</div>
-                        <div class="dropdown-divider"></div>
-                        <div class="dropdown-item" onclick="triggerAction('filter-lens-effects')">Lens Effects…</div>
-                        <div class="dropdown-item" onclick="triggerAction('filter-volumetric-light')">Volumetric Light…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-liquify')">Liquify…</div>
                         <div class="dropdown-item" onclick="triggerAction('filter-mesh-warp')">Mesh Warp…</div>
@@ -507,6 +518,21 @@
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeModal('modalSelectionValue')">Cancel</button>
                 <button class="btn btn-primary" onclick="confirmSelectionValue()">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Configurable Quick Filter Dialog (Sharpen, Vignette, Bloom, Dither, Scanlines, Rim Light, Lens Correction, B&W, Color Balance) -->
+    <div class="modal-overlay" id="modalQuickFilter">
+        <div class="modal-dialog" style="width:400px;">
+            <div class="modal-header">
+                <span id="quickFilterTitle">Filter</span>
+                <button class="modal-close-btn" onclick="closeModal('modalQuickFilter')">×</button>
+            </div>
+            <div class="modal-content" id="quickFilterBody"></div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalQuickFilter')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmQuickFilter()">Apply</button>
             </div>
         </div>
     </div>
@@ -2049,6 +2075,170 @@
             closeModal('modalSelectionValue');
         }
 
+        const QUICK_FILTER_SPECS = {
+            'filter-sharpen': {
+                title: 'Sharpen',
+                fields: [
+                    { id: 'amount', label: 'Amount', type: 'range', min: 0, max: 3, step: 0.05, value: 0.6 }
+                ],
+                apply: (v) => engine.applySharpen(null, Number(v.amount))
+            },
+            'filter-vignette': {
+                title: 'Vignette',
+                fields: [
+                    { id: 'amount', label: 'Amount', type: 'range', min: -1, max: 1, step: 0.05, value: 0.55 },
+                    { id: 'radius', label: 'Radius', type: 'range', min: 0.2, max: 1.5, step: 0.05, value: 0.8 },
+                    { id: 'roundness', label: 'Roundness', type: 'range', min: 0.2, max: 2.0, step: 0.05, value: 1.0 }
+                ],
+                apply: (v) => engine.applyVignette(null, { amount: Number(v.amount), radius: Number(v.radius), roundness: Number(v.roundness) })
+            },
+            'filter-bloom-glow': {
+                title: 'Bloom / Glow',
+                fields: [
+                    { id: 'threshold', label: 'Threshold', type: 'range', min: 0, max: 255, step: 1, value: 180 },
+                    { id: 'intensity', label: 'Intensity', type: 'range', min: 0, max: 2, step: 0.05, value: 0.6 }
+                ],
+                apply: (v) => engine.applyBloomGlow(null, { threshold: Number(v.threshold), intensity: Number(v.intensity) })
+            },
+            'filter-dither': {
+                title: 'Dither',
+                fields: [
+                    { id: 'method', label: 'Method', type: 'select', options: ['bayer4', 'bayer8', 'floyd-steinberg', 'atkinson'], value: 'bayer4' },
+                    { id: 'palette', label: 'Palette', type: 'select', options: ['mono', 'gameboy', 'cga', 'rgb332'], value: 'mono' },
+                    { id: 'spread', label: 'Spread', type: 'range', min: 8, max: 128, step: 4, value: 64 },
+                    { id: 'chunky', label: 'Chunky', type: 'range', min: 1, max: 8, step: 1, value: 1 }
+                ],
+                apply: (v) => engine.applyDither(null, { method: v.method, palette: v.palette, spread: Number(v.spread), chunky: Number(v.chunky) })
+            },
+            'filter-scanlines': {
+                title: 'Scanlines',
+                fields: [
+                    { id: 'spacing', label: 'Spacing (px)', type: 'range', min: 2, max: 24, step: 1, value: 4 },
+                    { id: 'lineWidth', label: 'Line Width', type: 'range', min: 1, max: 8, step: 1, value: 1 },
+                    { id: 'intensity', label: 'Intensity', type: 'range', min: 0, max: 1, step: 0.05, value: 0.5 },
+                    { id: 'glow', label: 'Phosphor Glow', type: 'range', min: 0, max: 1, step: 0.05, value: 0.15 }
+                ],
+                apply: (v) => engine.applyScanlines(null, { spacing: Number(v.spacing), lineWidth: Number(v.lineWidth), intensity: Number(v.intensity), glow: Number(v.glow) })
+            },
+            'filter-rim-light': {
+                title: 'Rim Light',
+                fields: [
+                    { id: 'angle', label: 'Angle (°)', type: 'range', min: -180, max: 180, step: 5, value: 0 },
+                    { id: 'width', label: 'Width (px)', type: 'range', min: 1, max: 32, step: 1, value: 8 },
+                    { id: 'intensity', label: 'Intensity', type: 'range', min: 0, max: 200, step: 5, value: 65 },
+                    { id: 'color', label: 'Light Color', type: 'color', value: '#fff0dc' }
+                ],
+                apply: (v) => engine.applyRimLight({ angle: Number(v.angle), width: Number(v.width), intensity: Number(v.intensity), color: v.color })
+            },
+            'filter-lens-correction': {
+                title: 'Lens Correction',
+                fields: [
+                    { id: 'distortion', label: 'Distortion', type: 'range', min: -100, max: 100, step: 2, value: 0 },
+                    { id: 'chromatic', label: 'Chromatic Fringe', type: 'range', min: -100, max: 100, step: 2, value: 0 },
+                    { id: 'vignette', label: 'Vignette', type: 'range', min: -100, max: 100, step: 2, value: 0 }
+                ],
+                apply: (v) => engine.applyLensCorrection({ distortion: Number(v.distortion), chromatic: Number(v.chromatic), vignette: Number(v.vignette) })
+            },
+            'filter-black-white': {
+                title: 'Black & White',
+                fields: [
+                    { id: 'reds', label: 'Reds', type: 'range', min: -100, max: 200, step: 5, value: 40 },
+                    { id: 'yellows', label: 'Yellows', type: 'range', min: -100, max: 200, step: 5, value: 60 },
+                    { id: 'greens', label: 'Greens', type: 'range', min: -100, max: 200, step: 5, value: 40 },
+                    { id: 'cyans', label: 'Cyans', type: 'range', min: -100, max: 200, step: 5, value: 60 },
+                    { id: 'blues', label: 'Blues', type: 'range', min: -100, max: 200, step: 5, value: 20 },
+                    { id: 'magentas', label: 'Magentas', type: 'range', min: -100, max: 200, step: 5, value: 80 }
+                ],
+                apply: (v) => engine.applyBlackAndWhite({
+                    reds: Number(v.reds), yellows: Number(v.yellows), greens: Number(v.greens),
+                    cyans: Number(v.cyans), blues: Number(v.blues), magentas: Number(v.magentas)
+                })
+            },
+            'filter-color-balance': {
+                title: 'Color Balance',
+                fields: [
+                    { id: 'midCR', label: 'Midtones Cyan / Red', type: 'range', min: -100, max: 100, step: 2, value: 0 },
+                    { id: 'midMG', label: 'Midtones Magenta / Green', type: 'range', min: -100, max: 100, step: 2, value: 0 },
+                    { id: 'midYB', label: 'Midtones Yellow / Blue', type: 'range', min: -100, max: 100, step: 2, value: 0 },
+                    { id: 'shdCR', label: 'Shadows Cyan / Red', type: 'range', min: -100, max: 100, step: 2, value: 0 },
+                    { id: 'hltYB', label: 'Highlights Yellow / Blue', type: 'range', min: -100, max: 100, step: 2, value: 0 }
+                ],
+                apply: (v) => engine.applyColorBalance({
+                    shadows: [Number(v.shdCR), 0, 0],
+                    midtones: [Number(v.midCR), Number(v.midMG), Number(v.midYB)],
+                    highlights: [0, 0, Number(v.hltYB)],
+                    preserveLuminosity: true
+                })
+            }
+        };
+
+        let activeQuickFilterKind = null;
+        function openQuickFilterModal(kind) {
+            const spec = QUICK_FILTER_SPECS[kind];
+            if (!spec) return;
+            activeQuickFilterKind = kind;
+            document.getElementById('quickFilterTitle').textContent = spec.title;
+            const body = document.getElementById('quickFilterBody');
+            body.innerHTML = '';
+            for (const f of spec.fields) {
+                const row = document.createElement('div');
+                row.className = 'form-row';
+                const lbl = document.createElement('span');
+                lbl.className = 'form-label';
+                lbl.textContent = f.label + ':';
+                row.appendChild(lbl);
+                if (f.type === 'select') {
+                    const sel = document.createElement('select');
+                    sel.id = 'qf_' + f.id;
+                    sel.className = 'form-control';
+                    for (const opt of f.options) {
+                        const o = document.createElement('option');
+                        o.value = opt;
+                        o.textContent = opt;
+                        if (opt === f.value) o.selected = true;
+                        sel.appendChild(o);
+                    }
+                    row.appendChild(sel);
+                } else if (f.type === 'color') {
+                    const inp = document.createElement('input');
+                    inp.type = 'color';
+                    inp.id = 'qf_' + f.id;
+                    inp.value = f.value;
+                    row.appendChild(inp);
+                } else {
+                    const inp = document.createElement('input');
+                    inp.type = 'range';
+                    inp.id = 'qf_' + f.id;
+                    inp.min = String(f.min);
+                    inp.max = String(f.max);
+                    inp.step = String(f.step);
+                    inp.value = String(f.value);
+                    inp.style.flex = '1';
+                    const out = document.createElement('span');
+                    out.style.minWidth = '42px';
+                    out.style.textAlign = 'right';
+                    out.textContent = String(f.value);
+                    inp.addEventListener('input', () => { out.textContent = inp.value; });
+                    row.appendChild(inp);
+                    row.appendChild(out);
+                }
+                body.appendChild(row);
+            }
+            openModal('modalQuickFilter');
+        }
+
+        function confirmQuickFilter() {
+            const spec = QUICK_FILTER_SPECS[activeQuickFilterKind];
+            if (!spec) return;
+            const values = {};
+            for (const f of spec.fields) {
+                const el = document.getElementById('qf_' + f.id);
+                values[f.id] = el ? el.value : f.value;
+            }
+            spec.apply(values);
+            closeModal('modalQuickFilter');
+        }
+
         function gradientMapFromSwatches() {
             // Shadows map to the foreground color, highlights to the background color
             const from = hexToRgb01(engine.foregroundColor);
@@ -3049,6 +3239,9 @@
                 case 'select-expand': openSelectionValueModal('expand'); break;
                 case 'select-contract': openSelectionValueModal('contract'); break;
                 case 'content-aware-fill': engine.applyContentAwareFill(); break;
+                case 'filter-last':
+                    if (!engine.repeatLastFilter()) engine.notifyStatus('No previous filter to repeat.');
+                    break;
                 case 'filter-camera-raw': openModal('modalCameraRaw'); break;
                 case 'filter-levels':
                     openModal('modalLevels');
@@ -3057,17 +3250,26 @@
                 case 'filter-huesat': openModal('modalHueSat'); break;
                 case 'filter-curves': CurvesDialog.open(); break;
                 case 'filter-exposure': openModal('modalExposure'); break;
+                case 'filter-black-white': openQuickFilterModal('filter-black-white'); break;
+                case 'filter-color-balance': openQuickFilterModal('filter-color-balance'); break;
                 case 'filter-gradient-map': engine.applyGradientMap(gradientMapFromSwatches()); break;
                 case 'filter-invert': engine.applyInvert(); break;
                 case 'filter-gaussian-blur': openModal('modalBlur'); break;
                 case 'filter-motion-blur': openModal('modalMotionBlur'); break;
                 case 'filter-progressive-blur': openModal('modalProgressiveBlur'); break;
+                case 'filter-sharpen': openQuickFilterModal('filter-sharpen'); break;
                 case 'filter-tonal-contrast': openModal('modalTonalContrast'); break;
                 case 'filter-reduce-noise': openModal('modalReduceNoise'); break;
                 case 'filter-film-grain': engine.applyFilmGrain(); break;
                 case 'filter-add-noise': openModal('modalNoise'); break;
+                case 'filter-vignette': openQuickFilterModal('filter-vignette'); break;
+                case 'filter-bloom-glow': openQuickFilterModal('filter-bloom-glow'); break;
+                case 'filter-rim-light': openQuickFilterModal('filter-rim-light'); break;
+                case 'filter-lens-correction': openQuickFilterModal('filter-lens-correction'); break;
                 case 'filter-pixelate': openModal('modalPixelate'); break;
                 case 'filter-rgb-split': openModal('modalRgbSplit'); break;
+                case 'filter-dither': openQuickFilterModal('filter-dither'); break;
+                case 'filter-scanlines': openQuickFilterModal('filter-scanlines'); break;
                 case 'filter-retro-print': openModal('modalRetroPrint'); break;
                 case 'filter-lens-effects': openModal('modalLensEffects'); break;
                 case 'filter-volumetric-light': launchInteractiveCanvasMode('volumetric-light'); break;

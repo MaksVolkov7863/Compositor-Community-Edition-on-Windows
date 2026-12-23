@@ -544,3 +544,304 @@ pub fn apply_retro_print(
         apply_bloom_glow(pixels, 180.0 - glow_amt * 40.0, glow_amt * 0.75);
     }
 }
+
+/// Rim Light filter: adds directional luminous highlight along silhouette/luminance edges.
+pub fn apply_rim_light(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    angle_deg: f32,
+    width_px: f32,
+    intensity: f32,
+    color: [u8; 3],
+) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 || intensity <= 0.0 {
+        return;
+    }
+    let rad = angle_deg.to_radians();
+    let dir_x = rad.cos();
+    let dir_y = rad.sin();
+    let reach = width_px.clamp(1.0, 64.0);
+    let strength = (intensity / 100.0).clamp(0.0, 2.0);
+    let src = pixels.to_vec();
+
+    // Build directional edge map (alpha boundary + strong luminance contrast facing the light)
+    let mut edge_rgba = vec![0u8; w * h * 4];
+    edge_rgba
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let fy = y as f32;
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let a = src[i + 3] as f32 / 255.0;
+                if a <= 0.01 {
+                    continue;
+                }
+                let sx = x as f32 + dir_x * reach.min(8.0);
+                let sy = fy + dir_y * reach.min(8.0);
+                let sample_a = if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+                    0.0
+                } else {
+                    sample_bilinear_channel(&src, w, h, sx, sy, 3) / 255.0
+                };
+                let cur_lum =
+                    (0.299 * src[i] as f32 + 0.587 * src[i + 1] as f32 + 0.114 * src[i + 2] as f32)
+                        / 255.0;
+                let sample_lum = if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
+                    0.0
+                } else {
+                    let sr = sample_bilinear_channel(&src, w, h, sx, sy, 0);
+                    let sg = sample_bilinear_channel(&src, w, h, sx, sy, 1);
+                    let sb = sample_bilinear_channel(&src, w, h, sx, sy, 2);
+                    (0.299 * sr + 0.587 * sg + 0.114 * sb) / 255.0
+                };
+                let alpha_edge = (a - sample_a).max(0.0);
+                let lum_edge = (cur_lum - sample_lum).max(0.0) * 0.55;
+                let rim = (alpha_edge + lum_edge).clamp(0.0, 1.0);
+                let out_i = x * 4;
+                row[out_i] = clamp_u8(rim * color[0] as f32);
+                row[out_i + 1] = clamp_u8(rim * color[1] as f32);
+                row[out_i + 2] = clamp_u8(rim * color[2] as f32);
+                row[out_i + 3] = 255;
+            }
+        });
+
+    if reach > 1.5 {
+        apply_gaussian_blur(
+            &mut edge_rgba,
+            width,
+            height,
+            (reach * 0.35).clamp(1.0, 16.0),
+            false,
+        );
+    }
+
+    pixels
+        .par_chunks_exact_mut(4)
+        .zip(edge_rgba.par_chunks_exact(4))
+        .for_each(|(dst, rim)| {
+            if dst[3] == 0 {
+                return;
+            }
+            for ch in 0..3 {
+                // Screen-like additive rim blend
+                let base = dst[ch] as f32 / 255.0;
+                let glow = (rim[ch] as f32 / 255.0) * strength;
+                let blended = 1.0 - (1.0 - base) * (1.0 - glow.clamp(0.0, 1.0));
+                dst[ch] = clamp_u8(blended * 255.0);
+            }
+        });
+}
+
+/// Lens Correction filter: radial barrel/pincushion distortion, chromatic aberration, and vignette compensation.
+pub fn apply_lens_correction(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    distortion: f32,
+    chromatic: f32,
+    vignette: f32,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 {
+        return;
+    }
+    let k = (distortion.clamp(-100.0, 100.0)) / 100.0 * 0.45;
+    let ca = (chromatic.clamp(-100.0, 100.0)) / 100.0 * 0.025;
+    let vig = (vignette.clamp(-100.0, 100.0)) / 100.0;
+    let src = pixels.to_vec();
+    let cx = (w as f32 - 1.0) * 0.5;
+    let cy = (h as f32 - 1.0) * 0.5;
+    let inv_r = 1.0 / (cx * cx + cy * cy).sqrt().max(1.0);
+
+    pixels
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let ny = (y as f32 - cy) * inv_r;
+            for x in 0..w {
+                let nx = (x as f32 - cx) * inv_r;
+                let r2 = nx * nx + ny * ny;
+                let warp_r = 1.0 + (k + ca) * r2;
+                let warp_g = 1.0 + k * r2;
+                let warp_b = 1.0 + (k - ca) * r2;
+
+                let sx_r = cx + (x as f32 - cx) * warp_r;
+                let sy_r = cy + (y as f32 - cy) * warp_r;
+                let sx_g = cx + (x as f32 - cx) * warp_g;
+                let sy_g = cy + (y as f32 - cy) * warp_g;
+                let sx_b = cx + (x as f32 - cx) * warp_b;
+                let sy_b = cy + (y as f32 - cy) * warp_b;
+
+                let i = x * 4;
+                if sx_g < 0.0 || sy_g < 0.0 || sx_g > (w - 1) as f32 || sy_g > (h - 1) as f32 {
+                    row[i..i + 4].fill(0);
+                    continue;
+                }
+                let gain = (1.0 + vig * r2 * 0.85).clamp(0.1, 2.5);
+                let r = sample_bilinear_channel(&src, w, h, sx_r, sy_r, 0) * gain;
+                let g = sample_bilinear_channel(&src, w, h, sx_g, sy_g, 1) * gain;
+                let b = sample_bilinear_channel(&src, w, h, sx_b, sy_b, 2) * gain;
+                let a = sample_bilinear_channel(&src, w, h, sx_g, sy_g, 3);
+                row[i] = clamp_u8(r);
+                row[i + 1] = clamp_u8(g);
+                row[i + 2] = clamp_u8(b);
+                row[i + 3] = clamp_u8(a);
+            }
+        });
+}
+
+/// Black & White 6-channel hue-weighted monochrome mixer (weights in -200..300%, default ~40/60/40/60/20/80).
+pub fn apply_black_and_white(
+    pixels: &mut [u8],
+    reds: f32,
+    yellows: f32,
+    greens: f32,
+    cyans: f32,
+    blues: f32,
+    magentas: f32,
+) {
+    let w_r = reds.clamp(-200.0, 300.0) / 100.0;
+    let w_y = yellows.clamp(-200.0, 300.0) / 100.0;
+    let w_g = greens.clamp(-200.0, 300.0) / 100.0;
+    let w_c = cyans.clamp(-200.0, 300.0) / 100.0;
+    let w_b = blues.clamp(-200.0, 300.0) / 100.0;
+    let w_m = magentas.clamp(-200.0, 300.0) / 100.0;
+
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let delta = max_c - min_c;
+
+        // Photoshop-style gray + chroma contribution weighted by primary/secondary sector
+        let gray = if delta <= 1e-6 {
+            min_c
+        } else {
+            let (mid_c, primary_w, secondary_w) = if r >= g && g >= b {
+                (g, w_r, w_y)
+            } else if g >= r && r >= b {
+                (r, w_g, w_y)
+            } else if g >= b && b >= r {
+                (b, w_g, w_c)
+            } else if b >= g && g >= r {
+                (g, w_b, w_c)
+            } else if b >= r && r >= g {
+                (r, w_b, w_m)
+            } else {
+                (b, w_r, w_m)
+            };
+            min_c + (max_c - mid_c) * primary_w + (mid_c - min_c) * secondary_w
+        };
+        let out = clamp_u8(gray * 255.0);
+        px[0] = out;
+        px[1] = out;
+        px[2] = out;
+    });
+}
+
+/// Color Balance filter: Cyan/Red, Magenta/Green, Yellow/Blue shifts across Shadows, Midtones, Highlights (-100..100).
+pub fn apply_color_balance(
+    pixels: &mut [u8],
+    shadows: [f32; 3],
+    midtones: [f32; 3],
+    highlights: [f32; 3],
+    preserve_luminosity: bool,
+) {
+    let s = [
+        shadows[0].clamp(-100.0, 100.0) / 100.0,
+        shadows[1].clamp(-100.0, 100.0) / 100.0,
+        shadows[2].clamp(-100.0, 100.0) / 100.0,
+    ];
+    let m = [
+        midtones[0].clamp(-100.0, 100.0) / 100.0,
+        midtones[1].clamp(-100.0, 100.0) / 100.0,
+        midtones[2].clamp(-100.0, 100.0) / 100.0,
+    ];
+    let h = [
+        highlights[0].clamp(-100.0, 100.0) / 100.0,
+        highlights[1].clamp(-100.0, 100.0) / 100.0,
+        highlights[2].clamp(-100.0, 100.0) / 100.0,
+    ];
+
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
+        let r0 = px[0] as f32 / 255.0;
+        let g0 = px[1] as f32 / 255.0;
+        let b0 = px[2] as f32 / 255.0;
+        let lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+
+        let w_shadow = (1.0 - lum0 * 1.5).clamp(0.0, 1.0);
+        let w_high = ((lum0 - 0.33) * 1.5).clamp(0.0, 1.0);
+        let w_mid = (1.0 - (lum0 - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+
+        let mut r = (r0 + (s[0] * w_shadow + m[0] * w_mid + h[0] * w_high) * 0.5).clamp(0.0, 1.0);
+        let mut g = (g0 + (s[1] * w_shadow + m[1] * w_mid + h[1] * w_high) * 0.5).clamp(0.0, 1.0);
+        let mut b = (b0 + (s[2] * w_shadow + m[2] * w_mid + h[2] * w_high) * 0.5).clamp(0.0, 1.0);
+
+        if preserve_luminosity {
+            let lum1 = 0.299 * r + 0.587 * g + 0.114 * b;
+            let diff = lum0 - lum1;
+            r = (r + diff).clamp(0.0, 1.0);
+            g = (g + diff).clamp(0.0, 1.0);
+            b = (b + diff).clamp(0.0, 1.0);
+        }
+
+        px[0] = clamp_u8(r * 255.0);
+        px[1] = clamp_u8(g * 255.0);
+        px[2] = clamp_u8(b * 255.0);
+    });
+}
+
+#[cfg(test)]
+mod p2_filter_tests {
+    use super::*;
+
+    #[test]
+    fn rim_light_brightens_silhouette_edge() {
+        let mut px = vec![0u8; 8 * 8 * 4];
+        for y in 2..6 {
+            for x in 2..6 {
+                let i = (y * 8 + x) * 4;
+                px[i..i + 4].copy_from_slice(&[40, 40, 40, 255]);
+            }
+        }
+        apply_rim_light(&mut px, 8, 8, 0.0, 3.0, 100.0, [255, 220, 180]);
+        let right_edge = (4 * 8 + 5) * 4;
+        assert!(
+            px[right_edge] > 80,
+            "Right edge facing 0° light must brighten"
+        );
+    }
+
+    #[test]
+    fn lens_correction_black_white_and_color_balance_operate_cleanly() {
+        let mut bw = vec![255, 0, 0, 255, 0, 0, 255, 255];
+        apply_black_and_white(&mut bw, 100.0, 60.0, 40.0, 60.0, 0.0, 80.0);
+        assert_eq!(bw[0], 255);
+        assert_eq!(bw[0], bw[1]);
+        assert_eq!(bw[4], 0);
+
+        let mut cb = vec![128, 128, 128, 255];
+        apply_color_balance(&mut cb, [0.0; 3], [80.0, 0.0, -40.0], [0.0; 3], true);
+        assert!(
+            cb[0] > cb[2],
+            "Positive red / negative blue shifts gray warmer"
+        );
+
+        let mut lc: Vec<u8> = (0..8 * 8).flat_map(|_| [128u8, 128, 128, 255]).collect();
+        apply_lens_correction(&mut lc, 8, 8, 25.0, 10.0, 20.0);
+        assert_eq!(lc[(4 * 8 + 4) * 4 + 3], 255);
+    }
+}

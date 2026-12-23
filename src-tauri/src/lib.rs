@@ -2176,6 +2176,56 @@ fn run_pixel_operation(
                 .map_err(|e| format!("Invalid mesh_warp grid: {e}"))?;
             apply_mesh_warp(&mut pixels, width, height, &grid);
         }
+        "rim_light" => {
+            let color: [u8; 3] =
+                serde_json::from_value(spec["color"].clone()).unwrap_or([255, 240, 220]);
+            compositor_render::apply_rim_light(
+                &mut pixels,
+                width,
+                height,
+                spec["angleDeg"].as_f64().unwrap_or(0.0) as f32,
+                spec["widthPx"].as_f64().unwrap_or(8.0) as f32,
+                spec["intensity"].as_f64().unwrap_or(65.0) as f32,
+                color,
+            );
+        }
+        "lens_correction" => {
+            compositor_render::apply_lens_correction(
+                &mut pixels,
+                width,
+                height,
+                spec["distortion"].as_f64().unwrap_or(0.0) as f32,
+                spec["chromatic"].as_f64().unwrap_or(0.0) as f32,
+                spec["vignette"].as_f64().unwrap_or(0.0) as f32,
+            );
+        }
+        "black_and_white" => {
+            compositor_render::apply_black_and_white(
+                &mut pixels,
+                spec["reds"].as_f64().unwrap_or(40.0) as f32,
+                spec["yellows"].as_f64().unwrap_or(60.0) as f32,
+                spec["greens"].as_f64().unwrap_or(40.0) as f32,
+                spec["cyans"].as_f64().unwrap_or(60.0) as f32,
+                spec["blues"].as_f64().unwrap_or(20.0) as f32,
+                spec["magentas"].as_f64().unwrap_or(80.0) as f32,
+            );
+        }
+        "color_balance" => {
+            let shadows: [f32; 3] =
+                serde_json::from_value(spec["shadows"].clone()).unwrap_or([0.0; 3]);
+            let midtones: [f32; 3] =
+                serde_json::from_value(spec["midtones"].clone()).unwrap_or([0.0; 3]);
+            let highlights: [f32; 3] =
+                serde_json::from_value(spec["highlights"].clone()).unwrap_or([0.0; 3]);
+            let preserve = spec["preserveLuminosity"].as_bool().unwrap_or(true);
+            compositor_render::apply_color_balance(
+                &mut pixels,
+                shadows,
+                midtones,
+                highlights,
+                preserve,
+            );
+        }
         other => return Err(format!("Unknown raw filter op: {other}")),
     }
 
@@ -2360,6 +2410,8 @@ fn build_app_menu(
         "Filter",
         true,
         &[
+            &item("filter-last", "Last Filter", Some("CmdOrCtrl+Alt+F"))?,
+            &PredefinedMenuItem::separator(app)?,
             &item(
                 "filter-camera-raw",
                 "Camera Raw Filter…",
@@ -2369,6 +2421,7 @@ fn build_app_menu(
             &item("filter-gaussian-blur", "Gaussian Blur…", None)?,
             &item("filter-motion-blur", "Motion Blur…", None)?,
             &item("filter-progressive-blur", "Progressive Blur…", None)?,
+            &item("filter-sharpen", "Sharpen…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("filter-tonal-contrast", "Tonal Contrast…", None)?,
             &item("filter-reduce-noise", "Reduce Noise…", None)?,
@@ -2376,14 +2429,22 @@ fn build_app_menu(
             &item("filter-film-grain", "Film Grain…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("filter-exposure", "Exposure…", None)?,
+            &item("filter-black-white", "Black & White…", None)?,
+            &item("filter-color-balance", "Color Balance…", None)?,
             &item("filter-gradient-map", "Gradient Map…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("filter-vignette", "Vignette…", None)?,
+            &item("filter-bloom-glow", "Bloom / Glow…", None)?,
+            &item("filter-rim-light", "Rim Light…", None)?,
+            &item("filter-lens-correction", "Lens Correction…", None)?,
+            &item("filter-lens-effects", "Lens Effects…", None)?,
+            &item("filter-volumetric-light", "Volumetric Light…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("filter-pixelate", "Pixelate…", None)?,
             &item("filter-rgb-split", "RGB Split…", None)?,
+            &item("filter-dither", "Dither…", None)?,
+            &item("filter-scanlines", "Scanlines…", None)?,
             &item("filter-retro-print", "Retro Print…", None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &item("filter-lens-effects", "Lens Effects…", None)?,
-            &item("filter-volumetric-light", "Volumetric Light…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("filter-liquify", "Liquify…", None)?,
             &item("filter-mesh-warp", "Mesh Warp…", None)?,

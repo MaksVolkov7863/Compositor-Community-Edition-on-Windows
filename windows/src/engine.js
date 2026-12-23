@@ -4018,20 +4018,60 @@ class CompositorEngine {
         return true;
     }
 
+    recordLastFilter(name, runner) {
+        this.lastFilter = { name, run: runner };
+    }
+
+    repeatLastFilter() {
+        if (!this.lastFilter || typeof this.lastFilter.run !== 'function') {
+            this.notifyStatus('No previous filter to repeat.');
+            return false;
+        }
+        return this.lastFilter.run();
+    }
+
+    _blendMaskedResult(layer, beforeData, mask) {
+        if (!mask || !beforeData) return;
+        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const d = img.data;
+        for (let i = 0; i < mask.length; i++) {
+            const a = mask[i] / 255;
+            if (a >= 1) continue;
+            const p = i * 4;
+            if (a <= 0) {
+                d[p] = beforeData[p];
+                d[p + 1] = beforeData[p + 1];
+                d[p + 2] = beforeData[p + 2];
+                d[p + 3] = beforeData[p + 3];
+            } else {
+                const inv = 1 - a;
+                d[p] = Math.round(d[p] * a + beforeData[p] * inv);
+                d[p + 1] = Math.round(d[p + 1] * a + beforeData[p + 1] * inv);
+                d[p + 2] = Math.round(d[p + 2] * a + beforeData[p + 2] * inv);
+                d[p + 3] = Math.round(d[p + 3] * a + beforeData[p + 3] * inv);
+            }
+        }
+        layer.ctx.putImageData(img, 0, 0);
+    }
+
     // --- Dither Filter (Mac RawDither / Dither parity) ---
-    applyDither(layerId, options = {}) {
-        const layer = this.layers.find(l => l.id === layerId);
+    applyDither(layerId = null, options = {}) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
         if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Dither', () => this.applyDither(null, options));
         const method = typeof options === 'string' ? options : (options.method || 'bayer4');
         const opts = typeof options === 'object' ? options : {};
         const palette = opts.palette || 'mono';
         const spread = opts.spread !== undefined ? opts.spread : 64;
         const chunky = Math.max(1, parseInt(opts.chunky, 10) || 1);
+        const mask = this._activeMaskForLayer(layer);
         if (this._applyRustPixelOp(layer, 'Filter: Dither', (rust, px) =>
-            rust.applyDither(px, layer.width, layer.height, method, palette, spread, chunky)
+            rust.applyDither(px, layer.width, layer.height, method, palette, spread, chunky, mask)
         )) return true;
+        const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyDither(layer, options);
         if (ok) {
+            this._blendMaskedResult(layer, before, mask);
             this.recordHistory('Filter: Dither');
             this.render();
         }
@@ -4039,20 +4079,24 @@ class CompositorEngine {
     }
 
     // --- Scanlines Filter (Mac Scanlines parity) ---
-    applyScanlines(layerId, options = {}) {
-        const layer = this.layers.find(l => l.id === layerId);
+    applyScanlines(layerId = null, options = {}) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
         if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Scanlines', () => this.applyScanlines(null, options));
         const spacing = Math.max(2, parseInt(options.lineSpacing || options.spacing, 10) || 4);
         const lineWidth = Math.max(1, parseInt(options.lineWidth || options.thickness, 10) || 1);
         const intensity = options.intensity !== undefined ? options.intensity : (options.opacity !== undefined ? options.opacity : 0.5);
         const horizontal = (options.orientation || 'horizontal') === 'horizontal';
         const glow = options.glow || 0;
         const blackLevel = options.blackLevel || 0;
+        const mask = this._activeMaskForLayer(layer);
         if (this._applyRustPixelOp(layer, 'Filter: Scanlines', (rust, px) =>
-            rust.applyScanlines(px, layer.width, layer.height, spacing, lineWidth, intensity, horizontal, glow, blackLevel)
+            rust.applyScanlines(px, layer.width, layer.height, spacing, lineWidth, intensity, horizontal, glow, blackLevel, mask)
         )) return true;
+        const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyScanlines(layer, options);
         if (ok) {
+            this._blendMaskedResult(layer, before, mask);
             this.recordHistory('Filter: Scanlines');
             this.render();
         }
@@ -4060,51 +4104,250 @@ class CompositorEngine {
     }
 
     // --- Finishing Filters (Vignette, Sharpen, Bloom/Glow) ---
-    applyVignette(layerId, options = {}) {
-        const layer = this.layers.find(l => l.id === layerId);
+    applyVignette(layerId = null, options = {}) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
         if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Vignette', () => this.applyVignette(null, options));
         const amount = options.amount !== undefined ? options.amount : 0.5;
         const radius = options.radius !== undefined ? options.radius : 0.8;
         const roundness = options.roundness !== undefined ? options.roundness : 1.0;
+        const mask = this._activeMaskForLayer(layer);
         if (this._applyRustPixelOp(layer, 'Filter: Vignette', (rust, px) =>
-            rust.applyVignette(px, layer.width, layer.height, amount, radius, roundness)
+            rust.applyVignette(px, layer.width, layer.height, amount, radius, roundness, mask)
         )) return true;
+        const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyVignette(layer, options);
         if (ok) {
+            this._blendMaskedResult(layer, before, mask);
             this.recordHistory('Filter: Vignette');
             this.render();
         }
         return ok;
     }
 
-    applySharpen(layerId, amount = 0.5) {
-        const layer = this.layers.find(l => l.id === layerId);
+    applySharpen(layerId = null, amount = 0.5) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
         if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Sharpen', () => this.applySharpen(null, amount));
+        const mask = this._activeMaskForLayer(layer);
         if (this._applyRustPixelOp(layer, 'Filter: Sharpen', (rust, px) =>
-            rust.applySharpen(px, layer.width, layer.height, amount)
+            rust.applySharpen(px, layer.width, layer.height, amount, mask)
         )) return true;
+        const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplySharpen(layer, amount);
         if (ok) {
+            this._blendMaskedResult(layer, before, mask);
             this.recordHistory('Filter: Sharpen');
             this.render();
         }
         return ok;
     }
 
-    applyBloomGlow(layerId, options = {}) {
-        const layer = this.layers.find(l => l.id === layerId);
+    applyBloomGlow(layerId = null, options = {}) {
+        const layer = layerId ? this.layers.find(l => l.id === layerId) : this.getActiveLayer();
         if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Bloom / Glow', () => this.applyBloomGlow(null, options));
         const threshold = options.threshold !== undefined ? options.threshold : 180;
         const intensity = options.intensity !== undefined ? options.intensity : 0.6;
+        const mask = this._activeMaskForLayer(layer);
         if (this._applyRustPixelOp(layer, 'Filter: Bloom / Glow', (rust, px) =>
-            rust.applyBloomGlow(px, threshold, intensity)
+            rust.applyBloomGlow(px, threshold, intensity, mask)
         )) return true;
+        const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyBloomGlow(layer, options);
         if (ok) {
+            this._blendMaskedResult(layer, before, mask);
             this.recordHistory('Filter: Bloom / Glow');
             this.render();
         }
         return ok;
+    }
+
+    applyRimLight(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Rim Light', () => this.applyRimLight(options));
+        const angleDeg = options.angle !== undefined ? Number(options.angle) : 0;
+        const widthPx = options.width !== undefined ? Number(options.width) : 8;
+        const intensity = options.intensity !== undefined ? Number(options.intensity) : 65;
+        const rgb = Array.isArray(options.color)
+            ? options.color
+            : (() => {
+                const c = this.hexToRgb(options.color || '#fff0dc');
+                return [c.r | 0, c.g | 0, c.b | 0];
+            })();
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Rim Light', (rust, px) =>
+            rust.applyRimLight(px, layer.width, layer.height, angleDeg, widthPx, intensity, rgb, mask)
+        )) return true;
+
+        const w = layer.width, h = layer.height;
+        const img = layer.ctx.getImageData(0, 0, w, h);
+        const src = new Uint8ClampedArray(img.data);
+        const d = img.data;
+        const rad = angleDeg * Math.PI / 180;
+        const dx = Math.cos(rad) * Math.min(8, Math.max(1, widthPx));
+        const dy = Math.sin(rad) * Math.min(8, Math.max(1, widthPx));
+        const strength = Math.max(0, Math.min(2, intensity / 100));
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4;
+                if (src[i + 3] === 0) continue;
+                const sx = Math.round(x + dx), sy = Math.round(y + dy);
+                const sampleA = (sx >= 0 && sy >= 0 && sx < w && sy < h) ? src[(sy * w + sx) * 4 + 3] / 255 : 0;
+                const edge = Math.max(0, src[i + 3] / 255 - sampleA);
+                const glow = Math.min(1, edge * strength);
+                if (glow <= 0) continue;
+                for (let ch = 0; ch < 3; ch++) {
+                    const base = src[i + ch] / 255;
+                    const g = glow * (rgb[ch] / 255);
+                    d[i + ch] = Math.round((1 - (1 - base) * (1 - g)) * 255);
+                }
+            }
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        this._blendMaskedResult(layer, src, mask);
+        this.recordHistory('Filter: Rim Light');
+        this.render();
+        return true;
+    }
+
+    applyLensCorrection(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Lens Correction', () => this.applyLensCorrection(options));
+        const distortion = Number(options.distortion || 0);
+        const chromatic = Number(options.chromatic || 0);
+        const vignette = Number(options.vignette || 0);
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Lens Correction', (rust, px) =>
+            rust.applyLensCorrection(px, layer.width, layer.height, distortion, chromatic, vignette, mask)
+        )) return true;
+
+        const w = layer.width, h = layer.height;
+        const img = layer.ctx.getImageData(0, 0, w, h);
+        const src = new Uint8ClampedArray(img.data);
+        const d = img.data;
+        const k = Math.max(-100, Math.min(100, distortion)) / 100 * 0.45;
+        const vig = Math.max(-100, Math.min(100, vignette)) / 100;
+        const cx = (w - 1) * 0.5, cy = (h - 1) * 0.5;
+        const invR = 1 / Math.max(1, Math.hypot(cx, cy));
+        for (let y = 0; y < h; y++) {
+            const ny = (y - cy) * invR;
+            for (let x = 0; x < w; x++) {
+                const nx = (x - cx) * invR;
+                const r2 = nx * nx + ny * ny;
+                const warp = 1 + k * r2;
+                const sx = Math.round(cx + (x - cx) * warp);
+                const sy = Math.round(cy + (y - cy) * warp);
+                const i = (y * w + x) * 4;
+                if (sx < 0 || sy < 0 || sx >= w || sy >= h) {
+                    d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0;
+                } else {
+                    const si = (sy * w + sx) * 4;
+                    const gain = Math.max(0.1, Math.min(2.5, 1 + vig * r2 * 0.85));
+                    d[i] = Math.min(255, Math.round(src[si] * gain));
+                    d[i + 1] = Math.min(255, Math.round(src[si + 1] * gain));
+                    d[i + 2] = Math.min(255, Math.round(src[si + 2] * gain));
+                    d[i + 3] = src[si + 3];
+                }
+            }
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        this._blendMaskedResult(layer, src, mask);
+        this.recordHistory('Filter: Lens Correction');
+        this.render();
+        return true;
+    }
+
+    applyBlackAndWhite(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Black & White', () => this.applyBlackAndWhite(options));
+        const reds = options.reds !== undefined ? Number(options.reds) : 40;
+        const yellows = options.yellows !== undefined ? Number(options.yellows) : 60;
+        const greens = options.greens !== undefined ? Number(options.greens) : 40;
+        const cyans = options.cyans !== undefined ? Number(options.cyans) : 60;
+        const blues = options.blues !== undefined ? Number(options.blues) : 20;
+        const magentas = options.magentas !== undefined ? Number(options.magentas) : 80;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Black & White', (rust, px) =>
+            rust.applyBlackAndWhite(px, reds, yellows, greens, cyans, blues, magentas, mask)
+        )) return true;
+
+        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const before = mask ? new Uint8ClampedArray(img.data) : null;
+        const d = img.data;
+        const wR = reds / 100, wY = yellows / 100, wG = greens / 100, wC = cyans / 100, wB = blues / 100, wM = magentas / 100;
+        for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] === 0) continue;
+            const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+            const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+            let gray = minC;
+            if (maxC - minC > 1e-6) {
+                let midC, pw, sw;
+                if (r >= g && g >= b) { midC = g; pw = wR; sw = wY; }
+                else if (g >= r && r >= b) { midC = r; pw = wG; sw = wY; }
+                else if (g >= b && b >= r) { midC = b; pw = wG; sw = wC; }
+                else if (b >= g && g >= r) { midC = g; pw = wB; sw = wC; }
+                else if (b >= r && r >= g) { midC = r; pw = wB; sw = wM; }
+                else { midC = b; pw = wR; sw = wM; }
+                gray = minC + (maxC - midC) * pw + (midC - minC) * sw;
+            }
+            const out = Math.max(0, Math.min(255, Math.round(gray * 255)));
+            d[i] = d[i + 1] = d[i + 2] = out;
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        this._blendMaskedResult(layer, before, mask);
+        this.recordHistory('Filter: Black & White');
+        this.render();
+        return true;
+    }
+
+    applyColorBalance(options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.canvas) return false;
+        this.recordLastFilter('Color Balance', () => this.applyColorBalance(options));
+        const shadows = options.shadows || [0, 0, 0];
+        const midtones = options.midtones || [0, 0, 0];
+        const highlights = options.highlights || [0, 0, 0];
+        const preserveLuminosity = options.preserveLuminosity !== false;
+        const mask = this._activeMaskForLayer(layer);
+        if (this._applyRustPixelOp(layer, 'Filter: Color Balance', (rust, px) =>
+            rust.applyColorBalance(px, shadows, midtones, highlights, preserveLuminosity, mask)
+        )) return true;
+
+        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const before = mask ? new Uint8ClampedArray(img.data) : null;
+        const d = img.data;
+        const s = shadows.map(v => Math.max(-100, Math.min(100, Number(v) || 0)) / 100);
+        const m = midtones.map(v => Math.max(-100, Math.min(100, Number(v) || 0)) / 100);
+        const h = highlights.map(v => Math.max(-100, Math.min(100, Number(v) || 0)) / 100);
+        for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] === 0) continue;
+            const r0 = d[i] / 255, g0 = d[i + 1] / 255, b0 = d[i + 2] / 255;
+            const lum0 = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+            const ws = Math.max(0, Math.min(1, 1 - lum0 * 1.5));
+            const wh = Math.max(0, Math.min(1, (lum0 - 0.33) * 1.5));
+            const wm = Math.max(0, Math.min(1, 1 - Math.abs(lum0 - 0.5) * 2));
+            let r = Math.max(0, Math.min(1, r0 + (s[0] * ws + m[0] * wm + h[0] * wh) * 0.5));
+            let g = Math.max(0, Math.min(1, g0 + (s[1] * ws + m[1] * wm + h[1] * wh) * 0.5));
+            let b = Math.max(0, Math.min(1, b0 + (s[2] * ws + m[2] * wm + h[2] * wh) * 0.5));
+            if (preserveLuminosity) {
+                const diff = lum0 - (0.299 * r + 0.587 * g + 0.114 * b);
+                r = Math.max(0, Math.min(1, r + diff));
+                g = Math.max(0, Math.min(1, g + diff));
+                b = Math.max(0, Math.min(1, b + diff));
+            }
+            d[i] = Math.round(r * 255);
+            d[i + 1] = Math.round(g * 255);
+            d[i + 2] = Math.round(b * 255);
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        this._blendMaskedResult(layer, before, mask);
+        this.recordHistory('Filter: Color Balance');
+        this.render();
+        return true;
     }
 
     // --- Compositor 2.x Filters & Fill Opacity (Rust-accelerated in Tauri v2, JS fallback in Electron/Node) ---

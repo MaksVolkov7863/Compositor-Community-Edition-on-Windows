@@ -212,6 +212,18 @@
         applyRetroPrint: (rgba, width, height, dotSize = 6, inkWear = 0.2, grain = 0.15, glow = 0.1, mask = null) =>
             invokeRawFilter(rgba, { op: 'retro_print', width, height, dotSize, inkWear, grain, glow }, mask),
 
+        applyRimLight: (rgba, width, height, angleDeg = 0, widthPx = 8, intensity = 65, color = [255, 240, 220], mask = null) =>
+            invokeRawFilter(rgba, { op: 'rim_light', width, height, angleDeg, widthPx, intensity, color }, mask),
+
+        applyLensCorrection: (rgba, width, height, distortion = 0, chromatic = 0, vignette = 0, mask = null) =>
+            invokeRawFilter(rgba, { op: 'lens_correction', width, height, distortion, chromatic, vignette }, mask),
+
+        applyBlackAndWhite: (rgba, reds = 40, yellows = 60, greens = 40, cyans = 60, blues = 20, magentas = 80, mask = null) =>
+            invokeRawFilter(rgba, { op: 'black_and_white', reds, yellows, greens, cyans, blues, magentas }, mask),
+
+        applyColorBalance: (rgba, shadows = [0, 0, 0], midtones = [0, 0, 0], highlights = [0, 0, 0], preserveLuminosity = true, mask = null) =>
+            invokeRawFilter(rgba, { op: 'color_balance', shadows, midtones, highlights, preserveLuminosity }, mask),
+
         applyFillOpacity: (rgba, opacity = 1.0, mask = null) =>
             invokeRawFilter(rgba, { op: 'fill_opacity', opacity }, mask),
 
