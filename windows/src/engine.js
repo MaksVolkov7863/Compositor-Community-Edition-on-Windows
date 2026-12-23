@@ -968,8 +968,20 @@ class CompositorEngine {
         return mapBlendMode(mode);
     }
 
-    render() {
+    render(options = null) {
         this.paintSerial = (this.paintSerial || 0) + 1;
+
+        // R5: When Rust NativeRaster owns and supports the current revision (and we are not in
+        // a live interactive drag/mask-alone/preview session), skip redundant Canvas 2D pixel
+        // compositing and let Rust/wgpu present the frame directly.
+        const forceCanvas = Boolean(options && options.forceCanvas);
+        if (!forceCanvas && this.nativeRaster && typeof this.nativeRaster.canPresent === 'function' && this.nativeRaster.canPresent(this)) {
+            this.skippedCanvasRenders = (this.skippedCanvasRenders || 0) + 1;
+            this.nativeRaster.requestPresent(this);
+            this.renderOverlay();
+            return;
+        }
+
         this.renderBackend = 'Canvas preview';
         this.ctx.clearRect(0, 0, this.width, this.height);
 

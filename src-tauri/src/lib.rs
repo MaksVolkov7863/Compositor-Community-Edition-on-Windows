@@ -1734,6 +1734,18 @@ async fn rust_apply_filter_raw(
         .map_err(|e| e.to_string())?
 }
 
+pub(crate) fn run_pixel_operation_bytes(
+    spec: serde_json::Value,
+    raw: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    use tauri::ipc::IpcResponse;
+    let resp = run_pixel_operation(spec, raw)?;
+    match resp.body().map_err(|e| e.to_string())? {
+        tauri::ipc::InvokeResponseBody::Raw(bytes) => Ok(bytes),
+        tauri::ipc::InvokeResponseBody::Json(s) => Ok(s.into_bytes()),
+    }
+}
+
 fn run_pixel_operation(
     spec: serde_json::Value,
     mut raw: Vec<u8>,
@@ -2604,7 +2616,11 @@ pub fn run() {
             rust_calculate_trim_rect,
             rust_resize_bilinear,
             raster_ipc::raster_commit,
+            raster_ipc::raster_update_scene,
+            raster_ipc::raster_mutate,
             raster_ipc::raster_read,
+            raster_ipc::raster_read_region,
+            raster_ipc::raster_memory_stats,
             raster_ipc::raster_close,
             rust_subject_raw,
             rust_select_subject,

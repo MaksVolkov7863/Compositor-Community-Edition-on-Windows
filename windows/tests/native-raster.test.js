@@ -80,11 +80,12 @@ test('failed uploads retain the local undo snapshot and stale seeks cannot repla
     assert.equal(e.getActiveLayer().opacity, 1);
 });
 
-test('rotated and effect layers stay on the compatible render path', async () => {
+test('rotated layers render natively while unsupported outer glow falls back cleanly', async () => {
     const {e, save, commits} = setup();
     e.getActiveLayer().rotation = 90;
     await save('rotate');
-    assert.equal(commits[0].scene, null);
+    assert.ok(Array.isArray(commits[0].scene));
+    assert.equal(commits[0].scene[0].rotation_deg, 90);
     e.getActiveLayer().rotation = 0;
     e.getActiveLayer().effects = { outerGlow: { enabled: true } };
     await save('effect');

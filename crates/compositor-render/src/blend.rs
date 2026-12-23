@@ -55,8 +55,81 @@ fn blend_channel(base: f32, blend: f32, mode: BlendMode) -> f32 {
                 base + (2.0 * blend - 1.0) * (d - base)
             }
         }
-        // Non-separable HSL modes fall back to Normal in per-channel path; handled separately below.
+        // Non-separable HSL modes are handled in blend_rgb below.
         BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => blend,
+    }
+}
+
+#[inline(always)]
+fn lum(c: [f32; 3]) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+#[inline(always)]
+fn clip_color(mut c: [f32; 3]) -> [f32; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    if n < 0.0 && (l - n).abs() > 1e-6 {
+        for ch in &mut c {
+            *ch = l + ((*ch - l) * l) / (l - n);
+        }
+    }
+    if x > 1.0 && (x - l).abs() > 1e-6 {
+        for ch in &mut c {
+            *ch = l + ((*ch - l) * (1.0 - l)) / (x - l);
+        }
+    }
+    c
+}
+
+#[inline(always)]
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+#[inline(always)]
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+#[inline(always)]
+fn set_sat(mut c: [f32; 3], s: f32) -> [f32; 3] {
+    let mut idx = [0usize, 1, 2];
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    if c[idx[1]] > c[idx[2]] {
+        idx.swap(1, 2);
+    }
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    let (lo, mid, hi) = (idx[0], idx[1], idx[2]);
+    if c[hi] > c[lo] {
+        c[mid] = ((c[mid] - c[lo]) * s) / (c[hi] - c[lo]);
+        c[hi] = s;
+    } else {
+        c[mid] = 0.0;
+        c[hi] = 0.0;
+    }
+    c[lo] = 0.0;
+    c
+}
+
+#[inline(always)]
+fn blend_rgb(base: [f32; 3], src: [f32; 3], mode: BlendMode) -> [f32; 3] {
+    match mode {
+        BlendMode::Hue => set_lum(set_sat(src, sat(base)), lum(base)),
+        BlendMode::Saturation => set_lum(set_sat(base, sat(src)), lum(base)),
+        BlendMode::Color => set_lum(src, lum(base)),
+        BlendMode::Luminosity => set_lum(base, lum(src)),
+        _ => [
+            blend_channel(base[0], src[0], mode),
+            blend_channel(base[1], src[1], mode),
+            blend_channel(base[2], src[2], mode),
+        ],
     }
 }
 
@@ -79,9 +152,7 @@ pub(crate) fn blend_pixel(dst: &mut [u8], src: &[u8], opacity: f32, mode: BlendM
     // W3C Compositing & Blending Level 1 formula:
     // Cs' = (1 - ab) * Cs + ab * B(Cb, Cs)
     // Co  = (as * Cs' + ab * (1 - as) * Cb) / ao
-    let br = blend_channel(dr, sr, mode);
-    let bg = blend_channel(dg, sg, mode);
-    let bb = blend_channel(db, sb, mode);
+    let [br, bg, bb] = blend_rgb([dr, dg, db], [sr, sg, sb], mode);
 
     let cr = (1.0 - da) * sr + da * br;
     let cg = (1.0 - da) * sg + da * bg;
