@@ -150,6 +150,24 @@
             return meta;
         },
 
+        decodePdfPages: async (filePath, options = {}) => {
+            const { meta, bytes } = unpackBinaryPacket(await invoke('pdf_decode_pages_raw', {
+                filePath,
+                dpi: options.dpi || 300,
+                fitWidth: options.fitWidth || null,
+                fitHeight: options.fitHeight || null
+            }));
+            if (meta && meta.success && Array.isArray(meta.pages)) {
+                let offset = 0;
+                for (const p of meta.pages) {
+                    const len = p.byteLen || 0;
+                    p.rgba = bytes.subarray(offset, offset + len);
+                    offset += len;
+                }
+            }
+            return meta;
+        },
+
         exportPsd: (options) => {
             const comp = toUint8(options.compositeRgba);
             const chunks = [comp];

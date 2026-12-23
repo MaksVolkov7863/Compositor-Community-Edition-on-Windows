@@ -126,7 +126,7 @@ const SUITE_MAPPINGS = {
     'NavigatorTests': { status: 'js', js: 'windows/tests/navigator.test.js', desc: 'Minimap navigator panel' },
     'NewCanvasUnitTests': { status: 'rust+js', js: 'windows/tests/new-canvas.test.js', rust: 'crates/compositor-core/tests/core_tests.rs', desc: 'Physical units (px, in, mm, cm) and DPI' },
     'OuterGlowTests': { status: 'rust+js', js: 'windows/tests/outer-glow-effects.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Outer Glow layer effect' },
-    'PDFImportTests': { status: 'missing', desc: 'Native PDF rasterization import (not implemented)' },
+    'PDFImportTests': { status: 'rust+js', js: 'windows/tests/pdf-import.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Pure-Rust 300 DPI multi-page PDF rasterization import with rotation & fit-to-canvas' },
     'PSBImportTests': { status: 'rust+js', js: 'windows/tests/psb-import.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSB Large Document parsing' },
     'PSDAdjustmentTests': { status: 'js', js: 'windows/tests/psd-adjustment.test.js', desc: 'PSD adjustment layer records' },
     'PSDArtboardTests': { status: 'rust+js', js: 'windows/tests/psd-artboards.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSD artb/lsct artboard parsing and multi-tab artboard import' },

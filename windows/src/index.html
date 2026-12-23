@@ -1494,6 +1494,7 @@
     <script src="ui/document-tabs.js"></script>
     <script src="ui/font-menu-faces.js"></script>
     <script src="ui/cmyk-proofing.js"></script>
+    <script src="importers/pdf-importer.js"></script>
     <script src="psd-reader.js"></script>
     <script>
         // Initialize Engine
@@ -3529,6 +3530,15 @@
                         const image = await decodeImageFile(filePath);
                         DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));
                     }
+                } else if (extensionOf(filePath) === 'pdf' &&
+                           window.compositorRust && window.compositorRust.decodePdfPages) {
+                    const decoded = await window.compositorRust.decodePdfPages(filePath, { dpi: 300 });
+                    if (!decoded || !decoded.success) {
+                        throw new Error(decoded?.error || 'Could not decode PDF');
+                    }
+                    DocumentTabs.open(baseName(filePath), null, () => {
+                        PdfImporter.applyDecodedPdfToEngine(engine, decoded, { intoExistingCanvas: false });
+                    });
                 } else {
                     const image = await decodeImageFile(filePath);
                     DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));
@@ -3578,11 +3588,21 @@
             if (window.electronAPI) {
                 const res = await window.electronAPI.openFileDialog({
                     title: 'Import Image',
-                    filters: [{ name: 'Images (PNG, JPEG, WebP, GIF, TIFF, HEIC, PSD)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb'] }]
+                    filters: [{ name: 'Images & Documents (PNG, JPEG, WebP, GIF, TIFF, HEIC, PSD, PDF)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb', 'pdf'] }]
                 });
                 if (res.canceled || !res.filePaths.length) return;
                 const filePath = res.filePaths[0];
                 try {
+                    if (extensionOf(filePath) === 'pdf' && window.compositorRust && window.compositorRust.decodePdfPages) {
+                        const decoded = await window.compositorRust.decodePdfPages(filePath, {
+                            dpi: 300,
+                            fitWidth: engine.width,
+                            fitHeight: engine.height
+                        });
+                        PdfImporter.applyDecodedPdfToEngine(engine, decoded, { intoExistingCanvas: true });
+                        engine.notifyStatus(`Imported PDF (${decoded.pages.length} page${decoded.pages.length === 1 ? '' : 's'})`);
+                        return;
+                    }
                     if (extensionOf(filePath) === 'gif' && window.compositorRust && window.compositorRust.decodeGifFrames) {
                         const decoded = await window.compositorRust.decodeGifFrames(filePath);
                         if (decoded && decoded.success && decoded.frames && decoded.frames.length > 0) {

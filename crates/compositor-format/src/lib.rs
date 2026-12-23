@@ -5,6 +5,7 @@ pub mod comp;
 pub mod gif_anim;
 pub mod heic;
 pub mod movie;
+pub mod pdf_import;
 pub mod psd;
 pub mod raster;
 
@@ -24,6 +25,9 @@ pub use heic::decode_heic_file;
 pub use movie::{
     build_movie_export_args, export_movie_processed, extract_movie_frame, parse_ffprobe_json,
     probe_movie, MovieCropRect, MovieExportOptions, MovieFrame, MovieLayerMeta, MovieProbeInfo,
+};
+pub use pdf_import::{
+    decode_pdf_pages, DecodedPdfDocument, DecodedPdfPage, DEFAULT_PDF_IMPORT_DPI,
 };
 pub use psd::{
     decode_psd_composite, decode_psd_layers, encode_psd_layers, parse_artboard_block, read_psd,

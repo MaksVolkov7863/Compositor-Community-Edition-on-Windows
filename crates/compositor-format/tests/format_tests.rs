@@ -1002,3 +1002,101 @@ fn test_cmyk_soft_proof_gamut_export_and_cmyk_psd() {
         "CMYK mid gray stays neutral: {gray_px:?}"
     );
 }
+
+#[test]
+fn test_pdf_multipage_import_300dpi_rotation_and_fit() {
+    use compositor_format::{decode_pdf_pages, DEFAULT_PDF_IMPORT_DPI};
+
+    // Build a valid 2-page PDF matching upstream `PDFImportTests.fixture()`:
+    //  - Page 1: 200x100 pt with a red 50x50 square at top-left (PDF coords x=0, y=50..100).
+    //  - Page 2: 100x50 pt with `/Rotate 90`, standing upright 50x100 pt.
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets: Vec<usize> = vec![0];
+    let push_obj = |pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, id: usize, body: &str| {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        1,
+        "<< /Type /Catalog /Pages 2 0 R >>",
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        2,
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>",
+    );
+    let p1_stream = "1 0 0 rg 0 50 50 50 re f\n";
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        4,
+        &format!(
+            "<< /Length {} >>\nstream\n{}endstream",
+            p1_stream.len(),
+            p1_stream
+        ),
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        5,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Rotate 90 /Contents 6 0 R >>",
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        6,
+        "<< /Length 0 >>\nstream\nendstream",
+    );
+    let xref_off = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for &off in &offsets[1..] {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n",
+            offsets.len()
+        )
+        .as_bytes(),
+    );
+
+    // 1. New canvas at 300 DPI
+    let decoded = decode_pdf_pages(&pdf, DEFAULT_PDF_IMPORT_DPI, None).expect("decode 2-page PDF");
+    assert_eq!(decoded.dpi, 300.0);
+    assert_eq!(decoded.pages.len(), 2);
+    let p1 = &decoded.pages[0];
+    let p2 = &decoded.pages[1];
+    assert_eq!((p1.width, p1.height), (833, 417));
+    assert_eq!((p2.width, p2.height), (208, 417));
+
+    // Red square top-left (40, 40) is opaque red; empty page area (600, 300) is transparent
+    let idx_sq = (40 * p1.width as usize + 40) * 4;
+    assert_eq!(p1.rgba[idx_sq + 3], 255);
+    assert!(p1.rgba[idx_sq] > 240 && p1.rgba[idx_sq + 1] < 10);
+    let idx_bg = (300 * p1.width as usize + 600) * 4;
+    assert_eq!(p1.rgba[idx_bg + 3], 0);
+
+    // 2. Fit into an existing 1000x1000 canvas
+    let fitted = decode_pdf_pages(&pdf, DEFAULT_PDF_IMPORT_DPI, Some((1000, 1000)))
+        .expect("decode PDF fitted into 1000x1000");
+    assert_eq!((fitted.pages[0].width, fitted.pages[0].height), (1000, 500));
+    assert_eq!((fitted.pages[1].width, fitted.pages[1].height), (500, 1000));
+    let f_sq = (50 * 1000 + 50) * 4;
+    let f_bg = (50 * 1000 + 300) * 4;
+    assert_eq!(fitted.pages[0].rgba[f_sq + 3], 255);
+    assert_eq!(fitted.pages[0].rgba[f_bg + 3], 0);
+
+    // 3. Damaged / non-PDF fails cleanly
+    assert!(decode_pdf_pages(b"not a pdf", DEFAULT_PDF_IMPORT_DPI, None).is_err());
+}

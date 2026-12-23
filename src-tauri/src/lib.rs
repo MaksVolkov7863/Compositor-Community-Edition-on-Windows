@@ -4,11 +4,12 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
-    apply_soft_proof_rgba, decode_gif_frames, decode_image_file, decode_psd_layers,
-    encode_gif_frames, encode_jpeg_cmyk, encode_pdf_cmyk, encode_psd_layers, encode_tiff,
-    encode_tiff_cmyk, encode_webp, export_movie_processed, extract_movie_frame, list_cmyk_profiles,
-    probe_movie, read_psd, resolve_cmyk_profile_bytes, CmykProfileInfo, CompDocument, CompManifest,
-    CompPackage, GifFrame, MovieCropRect, MovieExportOptions, PsdExportDocument, PsdExportLayer,
+    apply_soft_proof_rgba, decode_gif_frames, decode_image_file, decode_pdf_pages,
+    decode_psd_layers, encode_gif_frames, encode_jpeg_cmyk, encode_pdf_cmyk, encode_psd_layers,
+    encode_tiff, encode_tiff_cmyk, encode_webp, export_movie_processed, extract_movie_frame,
+    list_cmyk_profiles, probe_movie, read_psd, resolve_cmyk_profile_bytes, CmykProfileInfo,
+    CompDocument, CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
+    PsdExportDocument, PsdExportLayer, DEFAULT_PDF_IMPORT_DPI,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
@@ -222,14 +223,14 @@ fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
                 "All Supported Files",
                 &[
                     "comp", "png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "psd",
-                    "psb", "bmp",
+                    "psb", "pdf", "bmp",
                 ],
             )
             .add_filter("Compositor Projects (*.comp)", &["comp"])
             .add_filter(
-                "Images (PNG, JPEG, WebP, TIFF, PSD)",
+                "Images & Documents (PNG, JPEG, WebP, TIFF, PSD, PDF)",
                 &[
-                    "png", "jpg", "jpeg", "webp", "tif", "tiff", "psd", "psb", "bmp",
+                    "png", "jpg", "jpeg", "webp", "tif", "tiff", "psd", "psb", "pdf", "bmp",
                 ],
             );
     }
@@ -3071,6 +3072,61 @@ fn psd_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, 
 }
 
 #[tauri::command]
+async fn pdf_decode_pages_raw(
+    file_path: String,
+    dpi: Option<f32>,
+    fit_width: Option<u32>,
+    fit_height: Option<u32>,
+) -> Result<tauri::ipc::Response, String> {
+    let eff_dpi = dpi.unwrap_or(DEFAULT_PDF_IMPORT_DPI);
+    let fit_canvas = match (fit_width, fit_height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = match std::fs::read(&file_path) {
+            Ok(b) => b,
+            Err(e) => {
+                return pack_binary_response(
+                    &serde_json::json!({ "success": false, "error": e.to_string() }),
+                    &[],
+                );
+            }
+        };
+        match decode_pdf_pages(&bytes, eff_dpi, fit_canvas) {
+            Ok(decoded) => {
+                let mut pages_meta = Vec::with_capacity(decoded.pages.len());
+                let mut payload = Vec::new();
+                for page in decoded.pages {
+                    let byte_len = page.rgba.len();
+                    payload.extend_from_slice(&page.rgba);
+                    pages_meta.push(serde_json::json!({
+                        "pageNumber": page.page_number,
+                        "width": page.width,
+                        "height": page.height,
+                        "byteLen": byte_len
+                    }));
+                }
+                pack_binary_response(
+                    &serde_json::json!({
+                        "success": true,
+                        "dpi": decoded.dpi,
+                        "pages": pages_meta
+                    }),
+                    &payload,
+                )
+            }
+            Err(e) => pack_binary_response(
+                &serde_json::json!({ "success": false, "error": e.to_string() }),
+                &[],
+            ),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn cmyk_list_profiles() -> Vec<CmykProfileInfo> {
     list_cmyk_profiles()
 }
@@ -3328,6 +3384,7 @@ pub fn run() {
             psd_decode_layers,
             psd_decode_layers_raw,
             psd_export_raw,
+            pdf_decode_pages_raw,
             cmyk_list_profiles,
             cmyk_soft_proof_raw,
             cmyk_export_raw,
