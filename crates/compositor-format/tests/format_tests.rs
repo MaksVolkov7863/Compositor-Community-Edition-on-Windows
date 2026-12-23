@@ -443,3 +443,122 @@ fn test_movie_layer_metadata_and_export_args() {
     assert!(args.contains(&"crop=800:600:200:100,scale=400:300".to_string()));
     assert!(args.contains(&"-an".to_string()));
 }
+
+#[test]
+fn test_multilayer_psd_export_roundtrip() {
+    use compositor_format::{
+        decode_psd_composite, decode_psd_layers, encode_psd_layers, PsdExportDocument,
+        PsdExportLayer,
+    };
+
+    let bg_rgba = [20u8, 40, 80, 255].repeat(16); // 4x4 opaque dark blue
+    let fg_rgba = [240u8, 120, 30, 200].repeat(4); // 2x2 orange offset at (1, 1)
+    let mask_alpha = vec![255, 128, 64, 0];
+
+    let doc = PsdExportDocument {
+        width: 4,
+        height: 4,
+        resolution: 300,
+        layers: vec![
+            PsdExportLayer {
+                name: "Background".into(),
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+                opacity: 1.0,
+                blend_mode: "Normal".into(),
+                visible: true,
+                clipping: false,
+                rgba: bg_rgba.clone(),
+                mask_alpha: None,
+            },
+            PsdExportLayer {
+                name: "Accent Layer".into(),
+                x: 1,
+                y: 1,
+                width: 2,
+                height: 2,
+                opacity: 0.5,
+                blend_mode: "Multiply".into(),
+                visible: false,
+                clipping: true,
+                rgba: fg_rgba.clone(),
+                mask_alpha: Some(mask_alpha),
+            },
+        ],
+        composite_rgba: bg_rgba.clone(),
+    };
+
+    let psd_bytes = encode_psd_layers(&doc).expect("encode multi-layer PSD");
+    assert_eq!(&psd_bytes[0..4], b"8BPS");
+
+    let decoded = decode_psd_layers(&psd_bytes).expect("decode exported PSD");
+    assert_eq!((decoded.doc.width, decoded.doc.height), (4, 4));
+    assert_eq!(decoded.doc.resolution, 300);
+    assert_eq!(decoded.layers.len(), 2);
+
+    assert_eq!(decoded.layers[0].meta.name, "Background");
+    assert_eq!(decoded.layers[0].meta.blend_mode, "Normal");
+    assert!(decoded.layers[0].meta.is_visible);
+    assert_eq!(decoded.layers[0].rgba, bg_rgba);
+
+    assert_eq!(decoded.layers[1].meta.name, "Accent Layer");
+    assert_eq!(decoded.layers[1].meta.blend_mode, "Multiply");
+    assert!(!decoded.layers[1].meta.is_visible);
+    assert!(decoded.layers[1].meta.clipping);
+    assert_eq!(decoded.layers[1].meta.bounds.x, 1);
+    assert_eq!(decoded.layers[1].meta.bounds.y, 1);
+    assert_eq!(decoded.layers[1].rgba, fg_rgba);
+
+    let comp = decode_psd_composite(&psd_bytes).expect("decode composite");
+    assert_eq!(comp.rgba, bg_rgba);
+}
+
+#[test]
+fn test_16bit_rgba16_png_tiff_and_gradient_precision() {
+    use compositor_core::Rgba16Buffer;
+    use compositor_format::{decode_png16, encode_png16, encode_tiff16};
+
+    // Smooth 16-bit gradient spanning just 4 8-bit steps (values 1000..1512 out of 65535)
+    let w = 16u32;
+    let h = 4u32;
+    let mut data16 = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = 1000u16 + (x as u16) * 32 + (y as u16) * 4;
+            data16.extend_from_slice(&[v, v, v, 65535]);
+        }
+    }
+
+    // 16-bit PNG must preserve exact 16-bit values losslessly
+    let png16 = encode_png16(&data16, w, h).expect("encode 16-bit PNG");
+    let (dw, dh, decoded16) = decode_png16(&png16).expect("decode 16-bit PNG");
+    assert_eq!((dw, dh), (w, h));
+    assert_eq!(decoded16, data16);
+
+    // 16-bit TIFF encodes cleanly
+    let tiff16 = encode_tiff16(&data16, w, h).expect("encode 16-bit TIFF");
+    assert!(tiff16.len() > 64);
+
+    // 16-bit exposure headroom: shifting down by -2 stops and back +2 stops preserves precision
+    // far better than 8-bit quantization.
+    let mut buf16 = Rgba16Buffer {
+        width: w,
+        height: h,
+        data: data16.clone(),
+    };
+    buf16.apply_exposure(-2.0);
+    buf16.apply_exposure(2.0);
+    for (orig, after) in data16.iter().zip(&buf16.data) {
+        assert!(
+            orig.abs_diff(*after) <= 4,
+            "16-bit exposure round-trip lost precision"
+        );
+    }
+
+    // Bayer dithered 16->8 downconversion stays bounded and smooth
+    let dithered = buf16.to_rgba8_dithered();
+    assert_eq!(dithered.len(), (w * h * 4) as usize);
+    assert_eq!(dithered[3], 255);
+}

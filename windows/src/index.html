@@ -31,6 +31,7 @@
                         <div class="dropdown-item" onclick="triggerAction('export-webp')">Export WebP…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-gif')">Export Animated GIF…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-tiff')">Export TIFF…</div>
+                        <div class="dropdown-item" onclick="triggerAction('export-psd')">Export PSD (Multi-Layer)…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('close-tab')">Close Tab<span class="shortcut">Ctrl+W</span></div>
                     </div>
@@ -69,6 +70,8 @@
                         <div class="dropdown-item" onclick="triggerAction('flip-canvas-v')">Flip Canvas Vertical</div>
                         <div class="dropdown-item" onclick="triggerAction('rotate-canvas-cw')">Rotate Canvas 90° Clockwise</div>
                         <div class="dropdown-item" onclick="triggerAction('rotate-canvas-ccw')">Rotate Canvas 90° Counter-Clockwise</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('convert-layer-depth')">Convert Layer 8 ↔ 16 bit</div>
                     </div>
                 </div>
                 <div class="menu-item" data-menu="layer">Layer
@@ -3155,6 +3158,7 @@
                 case 'export-webp': handleExportWebP(); break;
                 case 'export-gif': handleExportGif(); break;
                 case 'export-tiff': handleExportTIFF(); break;
+                case 'export-psd': handleExportPSD(); break;
                 case 'close-tab': DocumentTabs.close(); break;
                 case 'command-palette': CommandPalette.toggle(); break;
                 case 'grid-settings': GridOverlay.openSettings(); break;
@@ -3222,6 +3226,7 @@
                 case 'flip-canvas-v': engine.flipCanvas(false); break;
                 case 'rotate-canvas-cw': engine.rotateCanvas90(true); break;
                 case 'rotate-canvas-ccw': engine.rotateCanvas90(false); break;
+                case 'convert-layer-depth': engine.convertLayerBitDepth(); break;
                 case 'select-all': engine.selectAll(); break;
                 case 'deselect': engine.deselect(); break;
                 case 'invert-selection': engine.invertSelection(); break;
@@ -3605,6 +3610,35 @@
         }
 
         // The visible composite as RGBA, for TIFF export in the main process
+        async function handleExportPSD() {
+            if (typeof engine.flushPendingOperations === 'function') {
+                await engine.flushPendingOperations();
+            }
+            const payload = engine.buildPsdExportPayload();
+            if (payload.rasterizedWarnings.length > 0) {
+                const proceed = confirm(
+                    'The following non-raster layers will be rasterized or baked into the PSD composite:\n\n• '
+                    + payload.rasterizedWarnings.join('\n• ')
+                    + '\n\nContinue exporting PSD?'
+                );
+                if (!proceed) return;
+            }
+            if (!window.compositorRust || typeof window.compositorRust.exportPsd !== 'function') {
+                engine.notifyStatus('Multi-layer PSD export requires the native Tauri Rust backend.');
+                return;
+            }
+            const baseName = (currentProjectName || 'Compositor_Export').replace(/\.comp$/i, '') + '.psd';
+            const res = await window.compositorRust.exportPsd({
+                ...payload,
+                defaultPath: baseName
+            });
+            if (res && res.success) {
+                engine.notifyStatus(`Exported multi-layer PSD (${payload.layers.length} layers) to ${res.path}`);
+            } else if (res && !res.canceled) {
+                alert('PSD export failed: ' + (res.error || 'Unknown error'));
+            }
+        }
+
         async function handleExportTIFF() {
             if (!window.electronAPI || !window.electronAPI.exportTIFF) return;
             const img = engine.ctx.getImageData(0, 0, engine.width, engine.height);

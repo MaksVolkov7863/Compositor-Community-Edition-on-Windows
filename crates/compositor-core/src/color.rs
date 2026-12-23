@@ -213,3 +213,109 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
 }
 
 pub type Color = Rgba8;
+
+/// Pixel bit depth for raster layers (matches macOS .comp v12 8-bit and 16-bit PNG layers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PixelDepth {
+    #[default]
+    U8 = 8,
+    U16 = 16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Rgba16 {
+    pub r: u16,
+    pub g: u16,
+    pub b: u16,
+    pub a: u16,
+}
+
+impl Rgba16 {
+    pub const fn from_u8(px: Rgba8) -> Self {
+        Self {
+            r: (px.r as u16) * 257,
+            g: (px.g as u16) * 257,
+            b: (px.b as u16) * 257,
+            a: (px.a as u16) * 257,
+        }
+    }
+
+    pub const fn to_u8_rounded(self) -> Rgba8 {
+        Rgba8 {
+            r: (((self.r as u32) * 255 + 32768) / 65535) as u8,
+            g: (((self.g as u32) * 255 + 32768) / 65535) as u8,
+            b: (((self.b as u32) * 255 + 32768) / 65535) as u8,
+            a: (((self.a as u32) * 255 + 32768) / 65535) as u8,
+        }
+    }
+}
+
+/// Interleaved 16-bit per channel RGBA buffer for banding-free tonal editing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rgba16Buffer {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u16>,
+}
+
+const BAYER4: [[f32; 4]; 4] = [
+    [0.0 / 16.0, 8.0 / 16.0, 2.0 / 16.0, 10.0 / 16.0],
+    [12.0 / 16.0, 4.0 / 16.0, 14.0 / 16.0, 6.0 / 16.0],
+    [3.0 / 16.0, 11.0 / 16.0, 1.0 / 16.0, 9.0 / 16.0],
+    [15.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0, 5.0 / 16.0],
+];
+
+impl Rgba16Buffer {
+    pub fn from_rgba8(width: u32, height: u32, rgba8: &[u8]) -> Option<Self> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if rgba8.len() != expected {
+            return None;
+        }
+        let data = rgba8.iter().map(|&v| u16::from(v) * 257).collect();
+        Some(Self {
+            width,
+            height,
+            data,
+        })
+    }
+
+    /// Converts RGBA16 down to RGBA8 with 4x4 ordered Bayer dithering on RGB channels
+    /// to prevent gradient banding during 16->8 bit conversion.
+    pub fn to_rgba8_dithered(&self) -> Vec<u8> {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let threshold = BAYER4[y & 3][x & 3] - 0.5;
+                for ch in 0..3 {
+                    let v = (self.data[i + ch] as f32 / 65535.0) * 255.0 + threshold;
+                    out[i + ch] = v.clamp(0.0, 255.0).round() as u8;
+                }
+                out[i + 3] = (((self.data[i + 3] as u32) * 255 + 32768) / 65535) as u8;
+            }
+        }
+        out
+    }
+
+    pub fn to_rgba8_rounded(&self) -> Vec<u8> {
+        self.data
+            .iter()
+            .map(|&v| (((u32::from(v)) * 255 + 32768) / 65535) as u8)
+            .collect()
+    }
+
+    /// Applies exposure in 16-bit space, preserving subtle tonal steps without 8-bit quantization.
+    pub fn apply_exposure(&mut self, stops: f32) {
+        let mult = 2.0f32.powf(stops);
+        for px in self.data.as_chunks_mut::<4>().0 {
+            for ch in px.iter_mut().take(3) {
+                let v = (*ch as f32 / 65535.0) * mult;
+                *ch = (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+            }
+        }
+    }
+}

@@ -3,9 +3,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
-    decode_gif_frames, decode_image_file, decode_psd_layers, encode_gif_frames, encode_tiff,
-    encode_webp, export_movie_processed, extract_movie_frame, probe_movie, read_psd, CompDocument,
-    CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
+    decode_gif_frames, decode_image_file, decode_psd_layers, encode_gif_frames, encode_psd_layers,
+    encode_tiff, encode_webp, export_movie_processed, extract_movie_frame, probe_movie, read_psd,
+    CompDocument, CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
+    PsdExportDocument, PsdExportLayer,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
@@ -2273,6 +2274,7 @@ fn build_app_menu(
             &item("export-webp", "Export WebP…", None)?,
             &item("export-gif", "Export Animated GIF…", None)?,
             &item("export-tiff", "Export TIFF…", None)?,
+            &item("export-psd", "Export PSD (Multi-Layer)…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
             &PredefinedMenuItem::quit(app, Some("Exit"))?,
@@ -2336,6 +2338,8 @@ fn build_app_menu(
                 "Rotate Canvas 90° Counter-Clockwise",
                 None,
             )?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("convert-layer-depth", "Convert Layer 8 ↔ 16 bit", None)?,
         ],
     )?;
 
@@ -2910,6 +2914,132 @@ async fn rust_remove_background_raw(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPsdExportLayerMeta {
+    name: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    opacity: f64,
+    blend_mode: String,
+    visible: bool,
+    clipping: bool,
+    byte_len: usize,
+    #[serde(default)]
+    mask_byte_len: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPsdExportHeader {
+    width: u32,
+    height: u32,
+    #[serde(default = "default_psd_resolution")]
+    resolution: u16,
+    composite_byte_len: usize,
+    layers: Vec<RawPsdExportLayerMeta>,
+    default_path: Option<String>,
+}
+
+fn default_psd_resolution() -> u16 {
+    72
+}
+
+#[tauri::command]
+fn psd_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, String> {
+    let (hdr, raw): (RawPsdExportHeader, &[u8]) = unpack_binary_request(&request)?;
+    let default_name = hdr
+        .default_path
+        .unwrap_or_else(|| "Compositor_Export.psd".to_string());
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title("Export Multi-Layer PSD")
+        .set_file_name(&default_name)
+        .add_filter("Photoshop Document (*.psd)", &["psd"])
+        .save_file()
+    else {
+        return Ok(ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        });
+    };
+
+    let mut off = 0usize;
+    let comp_end = off.saturating_add(hdr.composite_byte_len);
+    let composite_rgba = raw
+        .get(off..comp_end)
+        .ok_or("Truncated PSD composite payload")?
+        .to_vec();
+    off = comp_end;
+
+    let mut layers = Vec::with_capacity(hdr.layers.len());
+    for l in hdr.layers {
+        let end = off.saturating_add(l.byte_len);
+        let rgba = raw
+            .get(off..end)
+            .ok_or("Truncated PSD layer RGBA payload")?
+            .to_vec();
+        off = end;
+        let mask_alpha = if l.mask_byte_len > 0 {
+            let mend = off.saturating_add(l.mask_byte_len);
+            let m = raw
+                .get(off..mend)
+                .ok_or("Truncated PSD layer mask payload")?
+                .to_vec();
+            off = mend;
+            Some(m)
+        } else {
+            None
+        };
+        layers.push(PsdExportLayer {
+            name: l.name,
+            x: l.x,
+            y: l.y,
+            width: l.width,
+            height: l.height,
+            opacity: l.opacity,
+            blend_mode: l.blend_mode,
+            visible: l.visible,
+            clipping: l.clipping,
+            rgba,
+            mask_alpha,
+        });
+    }
+
+    let doc = PsdExportDocument {
+        width: hdr.width,
+        height: hdr.height,
+        resolution: hdr.resolution,
+        layers,
+        composite_rgba,
+    };
+    match encode_psd_layers(&doc) {
+        Ok(bytes) => match std::fs::write(&target_path, bytes) {
+            Ok(()) => Ok(ExportTiffResult {
+                success: true,
+                canceled: false,
+                path: Some(target_path.to_string_lossy().to_string()),
+                error: None,
+            }),
+            Err(e) => Ok(ExportTiffResult {
+                success: false,
+                canceled: false,
+                path: None,
+                error: Some(e.to_string()),
+            }),
+        },
+        Err(e) => Ok(ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -3022,6 +3152,7 @@ pub fn run() {
             psd_inspect,
             psd_decode_layers,
             psd_decode_layers_raw,
+            psd_export_raw,
             rust_apply_clone_stamp,
             rust_apply_filter_raw,
         ])

@@ -18,10 +18,11 @@ pub use movie::{
     probe_movie, MovieCropRect, MovieExportOptions, MovieFrame, MovieLayerMeta, MovieProbeInfo,
 };
 pub use psd::{
-    decode_psd_composite, decode_psd_layers, read_psd, DecodedPsdDocument, DecodedPsdLayer,
-    PsdAdjustment, PsdComposite, PsdDocument, PsdLayer,
+    decode_psd_composite, decode_psd_layers, encode_psd_layers, read_psd, DecodedPsdDocument,
+    DecodedPsdLayer, PsdAdjustment, PsdComposite, PsdDocument, PsdExportDocument, PsdExportLayer,
+    PsdLayer,
 };
 pub use raster::{
-    decode_image_bytes, decode_image_file, encode_jpeg, encode_png, encode_tiff, encode_webp,
-    DecodedImage,
+    decode_image_bytes, decode_image_file, decode_png16, encode_jpeg, encode_png, encode_png16,
+    encode_tiff, encode_tiff16, encode_webp, DecodedImage,
 };

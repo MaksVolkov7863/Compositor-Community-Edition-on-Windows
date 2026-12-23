@@ -108,3 +108,35 @@ pub fn encode_webp(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Form
     img.write_to(&mut out, ImageFormat::WebP)?;
     Ok(out.into_inner())
 }
+
+/// Encodes 16-bit per channel RGBA16 pixels to 16-bit PNG (matching macOS .comp v12 16-bit layer storage).
+pub fn encode_png16(rgba16: &[u16], width: u32, height: u32) -> Result<Vec<u8>, FormatError> {
+    let img =
+        image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(width, height, rgba16.to_vec())
+            .ok_or_else(|| {
+                FormatError::Validation("RGBA16 buffer size does not match dimensions".into())
+            })?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+/// Decodes a 16-bit (or 8-bit promoted) PNG/TIFF into interleaved RGBA16 pixels.
+pub fn decode_png16(bytes: &[u8]) -> Result<(u32, u32, Vec<u16>), FormatError> {
+    let dyn_img = image::load_from_memory(bytes)?;
+    let rgba16 = dyn_img.to_rgba16();
+    let (w, h) = rgba16.dimensions();
+    Ok((w, h, rgba16.into_raw()))
+}
+
+/// Encodes 16-bit per channel RGBA16 pixels to 16-bit lossless TIFF.
+pub fn encode_tiff16(rgba16: &[u16], width: u32, height: u32) -> Result<Vec<u8>, FormatError> {
+    let img =
+        image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(width, height, rgba16.to_vec())
+            .ok_or_else(|| {
+                FormatError::Validation("RGBA16 buffer size does not match dimensions".into())
+            })?;
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::Tiff)?;
+    Ok(out.into_inner())
+}

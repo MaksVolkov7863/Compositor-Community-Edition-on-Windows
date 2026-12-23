@@ -119,6 +119,8 @@ fn map_blend_key(key: &str) -> &'static str {
         "over" => "Overlay",
         "dark" => "Darken",
         "lite" => "Lighten",
+        "div " => "Color Dodge",
+        "idiv" => "Color Burn",
         "diff" => "Difference",
         "smud" => "Exclusion",
         "sLit" => "Soft Light",
@@ -128,6 +130,27 @@ fn map_blend_key(key: &str) -> &'static str {
         "hue " => "Hue",
         "sat " => "Saturation",
         _ => "Normal",
+    }
+}
+
+fn blend_mode_to_key(mode: &str) -> [u8; 4] {
+    match mode {
+        "Multiply" => *b"mul ",
+        "Screen" => *b"scrn",
+        "Overlay" => *b"over",
+        "Darken" => *b"dark",
+        "Lighten" => *b"lite",
+        "Color Dodge" => *b"div ",
+        "Color Burn" => *b"idiv",
+        "Difference" => *b"diff",
+        "Exclusion" => *b"smud",
+        "Soft Light" => *b"sLit",
+        "Hard Light" => *b"hLit",
+        "Color" => *b"colr",
+        "Luminosity" => *b"lum ",
+        "Hue" => *b"hue ",
+        "Saturation" => *b"sat ",
+        _ => *b"norm",
     }
 }
 
@@ -768,4 +791,309 @@ pub fn decode_psd_layers(buf: &[u8]) -> Result<DecodedPsdDocument, FormatError> 
         doc,
         layers: decoded_layers,
     })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PsdExportLayer {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub opacity: f64,
+    pub blend_mode: String,
+    pub visible: bool,
+    pub clipping: bool,
+    pub rgba: Vec<u8>,
+    pub mask_alpha: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PsdExportDocument {
+    pub width: u32,
+    pub height: u32,
+    pub resolution: u16,
+    pub layers: Vec<PsdExportLayer>,
+    pub composite_rgba: Vec<u8>,
+}
+
+fn packbits_encode_row(row: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(row.len() + 4);
+    let mut i = 0;
+    while i < row.len() {
+        // Check for repeat run of length >= 3
+        let mut run = 1;
+        while i + run < row.len() && run < 128 && row[i + run] == row[i] {
+            run += 1;
+        }
+        if run >= 3 {
+            out.push((1i32 - run as i32) as i8 as u8);
+            out.push(row[i]);
+            i += run;
+            continue;
+        }
+        // Literal run up to 128 bytes, stopping before a repeat run of >= 3
+        let start = i;
+        let mut lit = 0;
+        while i < row.len() && lit < 128 {
+            if i + 2 < row.len() && row[i] == row[i + 1] && row[i] == row[i + 2] {
+                break;
+            }
+            i += 1;
+            lit += 1;
+        }
+        out.push((lit - 1) as u8);
+        out.extend_from_slice(&row[start..start + lit]);
+    }
+    out
+}
+
+fn encode_channel_rle_or_raw(plane: &[u8], width: usize, height: usize) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return vec![0, 0]; // Raw empty channel
+    }
+    let mut rle_rows: Vec<Vec<u8>> = Vec::with_capacity(height);
+    let mut rle_total = 2 + height * 2;
+    for y in 0..height {
+        let encoded = packbits_encode_row(&plane[y * width..(y + 1) * width]);
+        rle_total += encoded.len();
+        rle_rows.push(encoded);
+    }
+    if rle_total < 2 + plane.len() {
+        let mut out = Vec::with_capacity(rle_total);
+        out.extend_from_slice(&1u16.to_be_bytes());
+        for r in &rle_rows {
+            out.extend_from_slice(&(r.len() as u16).to_be_bytes());
+        }
+        for r in rle_rows {
+            out.extend_from_slice(&r);
+        }
+        out
+    } else {
+        let mut out = Vec::with_capacity(2 + plane.len());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(plane);
+        out
+    }
+}
+
+/// Encodes a multi-layer document into an Adobe Photoshop PSD v1 (`8BPS`) binary file
+/// with individual RGBA layers, blend modes, opacity, visibility, clipping, optional
+/// raster masks, Unicode layer names (`luni`), DPI resource, and flattened composite preview.
+pub fn encode_psd_layers(doc: &PsdExportDocument) -> Result<Vec<u8>, FormatError> {
+    if doc.width == 0 || doc.height == 0 || doc.width > 30000 || doc.height > 30000 {
+        return Err(FormatError::Validation(
+            "PSD v1 dimensions must be within 1..=30000".into(),
+        ));
+    }
+    let comp_expected = (doc.width as usize)
+        .checked_mul(doc.height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| FormatError::Validation("PSD composite size overflow".into()))?;
+    if doc.composite_rgba.len() != comp_expected {
+        return Err(FormatError::Validation(
+            "PSD composite RGBA length mismatch".into(),
+        ));
+    }
+    if doc.layers.len() > i16::MAX as usize {
+        return Err(FormatError::Validation("Too many PSD layers".into()));
+    }
+
+    let mut out = Vec::new();
+
+    // 1. File Header (26 bytes)
+    out.extend_from_slice(b"8BPS");
+    out.extend_from_slice(&1u16.to_be_bytes()); // PSD v1
+    out.extend_from_slice(&[0u8; 6]);
+    out.extend_from_slice(&4u16.to_be_bytes()); // 4 channels: R, G, B, A
+    out.extend_from_slice(&doc.height.to_be_bytes());
+    out.extend_from_slice(&doc.width.to_be_bytes());
+    out.extend_from_slice(&8u16.to_be_bytes()); // 8-bit per channel
+    out.extend_from_slice(&3u16.to_be_bytes()); // RGB color mode
+
+    // 2. Color Mode Data Section (empty for RGB)
+    out.extend_from_slice(&0u32.to_be_bytes());
+
+    // 3. Image Resources Section (0x03ED ResolutionInfo)
+    let mut resources = Vec::new();
+    resources.extend_from_slice(b"8BIM");
+    resources.extend_from_slice(&0x03EDu16.to_be_bytes());
+    resources.extend_from_slice(&0u16.to_be_bytes()); // empty Pascal string padded to even
+    let dpi = doc.resolution.max(1);
+    let mut res_data = Vec::with_capacity(16);
+    res_data.extend_from_slice(&dpi.to_be_bytes()); // hRes integer
+    res_data.extend_from_slice(&0u16.to_be_bytes()); // hRes frac
+    res_data.extend_from_slice(&1u16.to_be_bytes()); // hResUnit = pixels/inch
+    res_data.extend_from_slice(&1u16.to_be_bytes()); // widthUnit = inches
+    res_data.extend_from_slice(&dpi.to_be_bytes()); // vRes integer
+    res_data.extend_from_slice(&0u16.to_be_bytes()); // vRes frac
+    res_data.extend_from_slice(&1u16.to_be_bytes()); // vResUnit = pixels/inch
+    res_data.extend_from_slice(&1u16.to_be_bytes()); // heightUnit = inches
+    resources.extend_from_slice(&(res_data.len() as u32).to_be_bytes());
+    resources.extend_from_slice(&res_data);
+    out.extend_from_slice(&(resources.len() as u32).to_be_bytes());
+    out.extend_from_slice(&resources);
+
+    // 4. Layer and Mask Information Section
+    let mut layer_info = Vec::new();
+    if !doc.layers.is_empty() {
+        // Negative layer count indicates first alpha channel in merged data contains transparency.
+        layer_info.extend_from_slice(&(-(doc.layers.len() as i16)).to_be_bytes());
+
+        // Pre-encode per-layer channel data so we know exact lengths for the headers.
+        let mut all_layer_channels: Vec<Vec<(i16, Vec<u8>)>> = Vec::with_capacity(doc.layers.len());
+        for layer in &doc.layers {
+            let lw = layer.width as usize;
+            let lh = layer.height as usize;
+            let px_count = lw
+                .checked_mul(lh)
+                .ok_or_else(|| FormatError::Validation("PSD layer size overflow".into()))?;
+            if layer.rgba.len() != px_count * 4 {
+                return Err(FormatError::Validation(format!(
+                    "PSD layer '{}' RGBA length mismatch",
+                    layer.name
+                )));
+            }
+            let mut r = vec![0u8; px_count];
+            let mut g = vec![0u8; px_count];
+            let mut b = vec![0u8; px_count];
+            let mut a = vec![0u8; px_count];
+            for i in 0..px_count {
+                let j = i * 4;
+                r[i] = layer.rgba[j];
+                g[i] = layer.rgba[j + 1];
+                b[i] = layer.rgba[j + 2];
+                a[i] = layer.rgba[j + 3];
+            }
+            let mut chans = vec![
+                (-1i16, encode_channel_rle_or_raw(&a, lw, lh)),
+                (0i16, encode_channel_rle_or_raw(&r, lw, lh)),
+                (1i16, encode_channel_rle_or_raw(&g, lw, lh)),
+                (2i16, encode_channel_rle_or_raw(&b, lw, lh)),
+            ];
+            if let Some(mask) = &layer.mask_alpha {
+                if mask.len() != px_count {
+                    return Err(FormatError::Validation(format!(
+                        "PSD layer '{}' mask length mismatch",
+                        layer.name
+                    )));
+                }
+                chans.push((-2i16, encode_channel_rle_or_raw(mask, lw, lh)));
+            }
+            all_layer_channels.push(chans);
+        }
+
+        // Write Layer Records
+        for (layer, chans) in doc.layers.iter().zip(&all_layer_channels) {
+            let top = layer.y;
+            let left = layer.x;
+            let bottom = layer.y.saturating_add(layer.height as i32);
+            let right = layer.x.saturating_add(layer.width as i32);
+            layer_info.extend_from_slice(&top.to_be_bytes());
+            layer_info.extend_from_slice(&left.to_be_bytes());
+            layer_info.extend_from_slice(&bottom.to_be_bytes());
+            layer_info.extend_from_slice(&right.to_be_bytes());
+            layer_info.extend_from_slice(&(chans.len() as u16).to_be_bytes());
+            for (chan_id, data) in chans {
+                layer_info.extend_from_slice(&chan_id.to_be_bytes());
+                layer_info.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            }
+            layer_info.extend_from_slice(b"8BIM");
+            layer_info.extend_from_slice(&blend_mode_to_key(&layer.blend_mode));
+            let opacity = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let clipping = u8::from(layer.clipping);
+            let flags = if layer.visible { 0x00u8 } else { 0x02u8 };
+            layer_info.push(opacity);
+            layer_info.push(clipping);
+            layer_info.push(flags);
+            layer_info.push(0u8); // filler
+
+            // Extra data: mask data + blending ranges + Pascal name + luni Unicode name
+            let mut extra = Vec::new();
+            if layer.mask_alpha.is_some() {
+                extra.extend_from_slice(&20u32.to_be_bytes());
+                extra.extend_from_slice(&top.to_be_bytes());
+                extra.extend_from_slice(&left.to_be_bytes());
+                extra.extend_from_slice(&bottom.to_be_bytes());
+                extra.extend_from_slice(&right.to_be_bytes());
+                extra.push(255u8); // default color: white (reveal)
+                extra.push(0u8); // flags
+                extra.extend_from_slice(&0u16.to_be_bytes()); // padding
+            } else {
+                extra.extend_from_slice(&0u32.to_be_bytes());
+            }
+            // Blending ranges (empty)
+            extra.extend_from_slice(&0u32.to_be_bytes());
+
+            // Pascal string name padded to multiple of 4
+            let ascii_name: Vec<u8> = layer
+                .name
+                .bytes()
+                .take(255)
+                .map(|b| if b.is_ascii() { b } else { b'?' })
+                .collect();
+            extra.push(ascii_name.len() as u8);
+            extra.extend_from_slice(&ascii_name);
+            let pascal_total = 1 + ascii_name.len();
+            let pad4 = (4 - (pascal_total % 4)) % 4;
+            extra.extend(std::iter::repeat_n(0u8, pad4));
+
+            // Additional Layer Info: `luni` Unicode layer name (UTF-16BE)
+            let utf16: Vec<u16> = layer.name.encode_utf16().collect();
+            let mut luni = Vec::with_capacity(4 + utf16.len() * 2);
+            luni.extend_from_slice(&(utf16.len() as u32).to_be_bytes());
+            for unit in utf16 {
+                luni.extend_from_slice(&unit.to_be_bytes());
+            }
+            while !luni.len().is_multiple_of(4) {
+                luni.push(0);
+            }
+            extra.extend_from_slice(b"8BIMluni");
+            extra.extend_from_slice(&(luni.len() as u32).to_be_bytes());
+            extra.extend_from_slice(&luni);
+
+            layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+            layer_info.extend_from_slice(&extra);
+        }
+
+        // Write Channel Image Data
+        for chans in &all_layer_channels {
+            for (_, data) in chans {
+                layer_info.extend_from_slice(data);
+            }
+        }
+        if !layer_info.len().is_multiple_of(2) {
+            layer_info.push(0);
+        }
+    }
+
+    let mut layer_and_mask = Vec::new();
+    layer_and_mask.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
+    layer_and_mask.extend_from_slice(&layer_info);
+    layer_and_mask.extend_from_slice(&0u32.to_be_bytes()); // Global layer mask info
+    out.extend_from_slice(&(layer_and_mask.len() as u32).to_be_bytes());
+    out.extend_from_slice(&layer_and_mask);
+
+    // 5. Image Data Section (merged composite RGBA planar RLE)
+    let w = doc.width as usize;
+    let h = doc.height as usize;
+    let total_px = w * h;
+    let mut r_plane = vec![0u8; total_px];
+    let mut g_plane = vec![0u8; total_px];
+    let mut b_plane = vec![0u8; total_px];
+    let mut a_plane = vec![0u8; total_px];
+    for i in 0..total_px {
+        let j = i * 4;
+        r_plane[i] = doc.composite_rgba[j];
+        g_plane[i] = doc.composite_rgba[j + 1];
+        b_plane[i] = doc.composite_rgba[j + 2];
+        a_plane[i] = doc.composite_rgba[j + 3];
+    }
+    out.extend_from_slice(&0u16.to_be_bytes()); // Raw planar composite (fast & universally compatible)
+    out.extend_from_slice(&r_plane);
+    out.extend_from_slice(&g_plane);
+    out.extend_from_slice(&b_plane);
+    out.extend_from_slice(&a_plane);
+
+    Ok(out)
 }

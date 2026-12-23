@@ -6324,6 +6324,112 @@ class CompositorEngine {
         return true;
     }
 
+    /**
+     * Converts the active layer between 8-bit (`RGBA8`) and 16-bit (`RGBA16`, Uint16Array)
+     * with exact 257x expansion on 8->16 and 4x4 ordered Bayer dithering on 16->8.
+     */
+    convertLayerBitDepth(targetDepth = null) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.canvas || layer.isGroup) return false;
+        const current = layer.bitDepth === 16 ? 16 : 8;
+        const next = targetDepth === 16 || targetDepth === 8 ? targetDepth : (current === 16 ? 8 : 16);
+        if (next === current) return true;
+
+        const w = layer.width;
+        const h = layer.height;
+        if (next === 16) {
+            const img = layer.ctx.getImageData(0, 0, w, h);
+            const px16 = new Uint16Array(img.data.length);
+            for (let i = 0; i < img.data.length; i++) {
+                px16[i] = img.data[i] * 257;
+            }
+            layer.pixels16 = px16;
+            layer.bitDepth = 16;
+        } else {
+            if (layer.pixels16 && layer.pixels16.length === w * h * 4) {
+                const BAYER4 = [
+                    [0 / 16, 8 / 16, 2 / 16, 10 / 16],
+                    [12 / 16, 4 / 16, 14 / 16, 6 / 16],
+                    [3 / 16, 11 / 16, 1 / 16, 9 / 16],
+                    [15 / 16, 7 / 16, 13 / 16, 5 / 16]
+                ];
+                const img = layer.ctx.createImageData(w, h);
+                const out = img.data;
+                const src = layer.pixels16;
+                for (let y = 0; y < h; y++) {
+                    for (let x = 0; x < w; x++) {
+                        const idx = (y * w + x) * 4;
+                        const dither = BAYER4[y & 3][x & 3] - 0.5;
+                        for (let ch = 0; ch < 3; ch++) {
+                            const v = (src[idx + ch] / 65535) * 255 + dither;
+                            out[idx + ch] = Math.max(0, Math.min(255, Math.round(v)));
+                        }
+                        out[idx + 3] = Math.round((src[idx + 3] * 255) / 65535);
+                    }
+                }
+                layer.ctx.putImageData(img, 0, 0);
+            }
+            layer.pixels16 = null;
+            layer.bitDepth = 8;
+        }
+        this.recordHistory(`Convert Layer to ${next}-bit`);
+        this.render();
+        this.notifyStatus(`Layer "${layer.name}" converted to ${next}-bit (${next === 16 ? 'RGBA16' : 'RGBA8'}).`);
+        this.notifyUI?.();
+        return true;
+    }
+
+    /**
+     * Builds the multi-layer binary export payload for Adobe PSD v1 (`8BPS`) export,
+     * reporting any non-raster layers (filter, adjustment, text) that require rasterization.
+     */
+    buildPsdExportPayload() {
+        this.render({ forceCanvas: true });
+        const compositeRgba = new Uint8Array(this.ctx.getImageData(0, 0, this.width, this.height).data);
+        const layers = [];
+        const rasterizedWarnings = [];
+        for (const l of this.layers) {
+            if (l.isGroup) continue;
+            if (l.isFilterLayer) {
+                rasterizedWarnings.push(`Filter layer "${l.name}" (baked into composite)`);
+                continue;
+            }
+            if (!l.canvas || l.width <= 0 || l.height <= 0) continue;
+            if (l.adjustment) rasterizedWarnings.push(`Adjustment layer "${l.name}" rasterized`);
+            if (l.text) rasterizedWarnings.push(`Text layer "${l.name}" rasterized`);
+            const rgba = new Uint8Array(l.ctx.getImageData(0, 0, l.width, l.height).data);
+            let maskAlpha = null;
+            if (l.hasMask && l.maskCanvas && l.maskEnabled !== false) {
+                const mData = l.maskCanvas.getContext('2d').getImageData(0, 0, l.width, l.height).data;
+                maskAlpha = new Uint8Array(l.width * l.height);
+                for (let i = 0; i < maskAlpha.length; i++) {
+                    maskAlpha[i] = mData[i * 4 + 3];
+                }
+            }
+            layers.push({
+                name: l.name || 'Layer',
+                x: Math.round(l.x || 0),
+                y: Math.round(l.y || 0),
+                width: l.width,
+                height: l.height,
+                opacity: l.opacity !== undefined ? l.opacity : 1.0,
+                blendMode: l.blendMode || 'Normal',
+                visible: l.visible !== false,
+                clipping: Boolean(l.maskSourceId),
+                rgba,
+                maskAlpha
+            });
+        }
+        return {
+            width: this.width,
+            height: this.height,
+            resolution: this.resolution || 72,
+            compositeRgba,
+            layers,
+            rasterizedWarnings
+        };
+    }
+
     static createHeadless(width = 800, height = 600) {
         const dummyCanvas = createMockCanvas(width, height);
         const dummyOverlay = createMockCanvas(width, height);

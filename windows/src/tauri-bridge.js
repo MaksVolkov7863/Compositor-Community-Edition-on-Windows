@@ -126,6 +126,38 @@
             return meta;
         },
 
+        exportPsd: (options) => {
+            const comp = toUint8(options.compositeRgba);
+            const chunks = [comp];
+            const layers = (options.layers || []).map(l => {
+                const rgba = toUint8(l.rgba);
+                chunks.push(rgba);
+                const mask = l.maskAlpha ? toUint8(l.maskAlpha) : null;
+                if (mask && mask.length) chunks.push(mask);
+                return {
+                    name: l.name || 'Layer',
+                    x: Math.round(l.x || 0),
+                    y: Math.round(l.y || 0),
+                    width: l.width,
+                    height: l.height,
+                    opacity: l.opacity !== undefined ? l.opacity : 1.0,
+                    blendMode: l.blendMode || 'Normal',
+                    visible: l.visible !== false,
+                    clipping: Boolean(l.clipping),
+                    byteLen: rgba.length,
+                    maskByteLen: mask ? mask.length : 0
+                };
+            });
+            return invoke('psd_export_raw', packBinaryPacket({
+                width: options.width,
+                height: options.height,
+                resolution: options.resolution || 72,
+                compositeByteLen: comp.length,
+                layers,
+                defaultPath: options.defaultPath || null
+            }, ...chunks));
+        },
+
         applyCloneStamp: (rgba, width, height, srcX, srcY, dstX, dstY, radius, hardness = 0.5, opacity = 1) =>
             invokeRawFilter(rgba, { op: 'clone_stamp', width, height, srcX, srcY, dstX, dstY, radius, hardness, opacity }),
         paintBrush: (rgba, width, height, brush, mask) =>
