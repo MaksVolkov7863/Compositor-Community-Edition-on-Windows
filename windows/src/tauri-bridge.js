@@ -286,6 +286,18 @@
             });
         },
 
+        probeMovie: (filePath) => invoke('movie_probe', { filePath }),
+
+        extractMovieFrame: async (filePath, timeSec = 0, targetWidth = null, targetHeight = null) => {
+            const res = await invoke('movie_extract_frame', { filePath, timeSec, targetWidth, targetHeight });
+            if (res && res.success && typeof res.rgbaBase64 === 'string') {
+                res.rgba = base64ToUint8(res.rgbaBase64);
+            }
+            return res;
+        },
+
+        exportMovie: (options) => invoke('movie_export_processed', { options }),
+
         applyColorOverlay: async (rgba, effect) => {
             const buf = await invoke('rust_apply_color_overlay', { rgbaBase64: uint8ToBase64(rgba), effect });
             return new Uint8ClampedArray(buf);

@@ -146,6 +146,20 @@ class ProjectStore {
                 layerRecord.effects = layer.effects;
             }
 
+            // Animated GIF metadata (.comp v17)
+            if (layer.gif) {
+                layerRecord.gif = {
+                    loopCount: layer.gif.loopCount || 0,
+                    activeFrame: layer.gif.activeFrame || 0,
+                    delaysMs: (layer.gif.frames || []).map(f => f.delayMs || 100)
+                };
+            }
+
+            // Movie layer link & Crop/Resize/Trim metadata (.comp v23)
+            if (layer.movie) {
+                layerRecord.movie = { ...layer.movie };
+            }
+
             // Save raster image data if layer has canvas
             if (!layer.isGroup && layer.canvas) {
                 const imageFilename = `${layer.id}.png`;
@@ -249,7 +263,9 @@ class ProjectStore {
                 shape: record.shape || null,
                 shapeType: record.shape ? record.shape.kind : null,
                 shapeCornerRadius: record.shape ? (record.shape.cornerRadius || 0) : 0,
-                effects: record.effects || null
+                effects: record.effects || null,
+                gif: record.gif || null,
+                movie: record.movie || null
             };
 
             // Reconstruct text style

@@ -3,7 +3,8 @@ use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
     decode_gif_frames, decode_image_file, decode_psd_layers, encode_gif_frames, encode_tiff,
-    encode_webp, read_psd, CompDocument, CompManifest, CompPackage, GifFrame,
+    encode_webp, export_movie_processed, extract_movie_frame, probe_movie, read_psd, CompDocument,
+    CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
@@ -607,6 +608,153 @@ fn gif_export_frames(options: GifExportOptions) -> ExportTiffResult {
                 path: None,
                 error: Some(e.to_string()),
             },
+        },
+        Err(e) => ExportTiffResult {
+            success: false,
+            canceled: false,
+            path: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovieProbeResult {
+    pub success: bool,
+    pub width: u32,
+    pub height: u32,
+    pub duration_sec: f64,
+    pub fps: f64,
+    pub codec_name: String,
+    pub has_audio: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Probes video metadata (resolution, duration, fps, codec) via `ffprobe`.
+#[tauri::command]
+fn movie_probe(file_path: String) -> MovieProbeResult {
+    match probe_movie(&file_path) {
+        Ok(info) => MovieProbeResult {
+            success: true,
+            width: info.width,
+            height: info.height,
+            duration_sec: info.duration_sec,
+            fps: info.fps,
+            codec_name: info.codec_name,
+            has_audio: info.has_audio,
+            error: None,
+        },
+        Err(e) => MovieProbeResult {
+            success: false,
+            width: 0,
+            height: 0,
+            duration_sec: 0.0,
+            fps: 0.0,
+            codec_name: String::new(),
+            has_audio: false,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovieFrameResult {
+    pub success: bool,
+    pub width: u32,
+    pub height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rgba_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Extracts a single video frame at `time_sec` into RGBA8 via `ffmpeg`.
+#[tauri::command]
+fn movie_extract_frame(
+    file_path: String,
+    time_sec: f64,
+    target_width: Option<u32>,
+    target_height: Option<u32>,
+) -> MovieFrameResult {
+    match extract_movie_frame(&file_path, time_sec, target_width, target_height) {
+        Ok(frame) => MovieFrameResult {
+            success: true,
+            width: frame.width,
+            height: frame.height,
+            rgba_base64: Some(BASE64.encode(&frame.rgba)),
+            error: None,
+        },
+        Err(e) => MovieFrameResult {
+            success: false,
+            width: 0,
+            height: 0,
+            rgba_base64: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovieExportDialogOptions {
+    pub source_path: String,
+    #[serde(default)]
+    pub trim_start_sec: f64,
+    #[serde(default)]
+    pub trim_end_sec: Option<f64>,
+    #[serde(default)]
+    pub crop_rect: Option<MovieCropRect>,
+    #[serde(default)]
+    pub resize_width: Option<u32>,
+    #[serde(default)]
+    pub resize_height: Option<u32>,
+    #[serde(default)]
+    pub muted: bool,
+    pub default_path: Option<String>,
+}
+
+/// Exports a Movie layer with Crop/Resize/Trim applied via `ffmpeg`.
+#[tauri::command]
+fn movie_export_processed(options: MovieExportDialogOptions) -> ExportTiffResult {
+    let default_name = options
+        .default_path
+        .unwrap_or_else(|| "Compositor_Movie.mp4".to_string());
+
+    let Some(target_path) = rfd::FileDialog::new()
+        .set_title("Export Movie Layer")
+        .set_file_name(&default_name)
+        .add_filter("MP4 Video (*.mp4)", &["mp4"])
+        .add_filter("WebM Video (*.webm)", &["webm"])
+        .save_file()
+    else {
+        return ExportTiffResult {
+            success: false,
+            canceled: true,
+            path: None,
+            error: None,
+        };
+    };
+
+    let export_opts = MovieExportOptions {
+        source_path: options.source_path,
+        output_path: target_path.to_string_lossy().to_string(),
+        trim_start_sec: options.trim_start_sec,
+        trim_end_sec: options.trim_end_sec,
+        crop_rect: options.crop_rect,
+        resize_width: options.resize_width,
+        resize_height: options.resize_height,
+        muted: options.muted,
+    };
+
+    match export_movie_processed(&export_opts) {
+        Ok(()) => ExportTiffResult {
+            success: true,
+            canceled: false,
+            path: Some(target_path.to_string_lossy().to_string()),
+            error: None,
         },
         Err(e) => ExportTiffResult {
             success: false,
@@ -1739,6 +1887,7 @@ fn build_app_menu(
             &item("new-canvas", "New Canvas…", Some("CmdOrCtrl+N"))?,
             &item("open-file", "Open…", Some("CmdOrCtrl+O"))?,
             &item("import-image", "Import Image…", None)?,
+            &item("import-movie", "Import Movie…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("save-project", "Save", Some("CmdOrCtrl+S"))?,
             &item("save-as-project", "Save As…", Some("CmdOrCtrl+Shift+S"))?,
@@ -1830,6 +1979,7 @@ fn build_app_menu(
             &item("layer-effects", "Layer Effects…", None)?,
             &item("layer-fill-opacity", "Fill Opacity…", None)?,
             &item("layer-gif-frames", "GIF Frames…", None)?,
+            &item("layer-movie-controls", "Movie Layer…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("flip-layer-h", "Flip Layer Horizontal", None)?,
             &item("flip-layer-v", "Flip Layer Vertical", None)?,
@@ -2005,6 +2155,9 @@ pub fn run() {
             image_export_webp,
             gif_decode_frames,
             gif_export_frames,
+            movie_probe,
+            movie_extract_frame,
+            movie_export_processed,
             project_watch,
             set_menu_state,
             comp_inspect,

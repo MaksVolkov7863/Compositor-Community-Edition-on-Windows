@@ -80,6 +80,9 @@ class CompositorEngine {
         this.currentTool = 'move'; // move, marquee, lasso, wand, crop, eyedropper, heal, brush, eraser, gradient, blur, type, shape, hand, zoom
         this.toolSettings = {
             brush: { size: 30, hardness: 80, opacity: 100, smoothing: 0 },
+            pen: { size: 8, hardness: 85, taperStart: 20, taperEnd: 20 },
+            pencil: { size: 6, grain: 65, opacity: 85 },
+            smudge: { size: 24, strength: 60 },
             eraser: { size: 30, hardness: 80, opacity: 100 },
             cloneStamp: { size: 40, hardness: 0, opacity: 100 },
             spotHealing: { size: 24, hardness: 100, opacity: 100 },
@@ -768,6 +771,14 @@ class CompositorEngine {
                 }
                 break;
 
+            case 'pen':
+            case 'pencil':
+            case 'smudge':
+                if (activeLayer) {
+                    this._activeStrokePoints = [{ x: docX - activeLayer.x, y: docY - activeLayer.y, pressure: 1.0 }];
+                }
+                break;
+
             case 'eraser':
                 if (activeLayer) {
                     this.drawBrushStroke(docX, docY, true);
@@ -862,6 +873,19 @@ class CompositorEngine {
                 }
                 break;
 
+            case 'pen':
+            case 'pencil':
+            case 'smudge':
+                if (activeLayer && this._activeStrokePoints) {
+                    const lx = docX - activeLayer.x, ly = docY - activeLayer.y;
+                    const last = this._activeStrokePoints[this._activeStrokePoints.length - 1];
+                    const dist = Math.hypot(lx - last.x, ly - last.y);
+                    // Simulate smooth velocity-based pressure for mouse input
+                    const pressure = Math.max(0.35, Math.min(1.0, 1.0 - dist / 80));
+                    this._activeStrokePoints.push({ x: lx, y: ly, pressure });
+                }
+                break;
+
             case 'heal':
                 if (this.samplePoint && activeLayer) {
                     this.applyCloneStamp(docX, docY);
@@ -904,6 +928,42 @@ class CompositorEngine {
             case 'eraser':
             case 'heal':
                 this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
+                break;
+
+            case 'pen':
+                if (this._activeStrokePoints && this._activeStrokePoints.length > 0) {
+                    const s = this.toolSettings.pen || { size: 8, hardness: 85, taperStart: 20, taperEnd: 20 };
+                    this.applyPenStroke(this._activeStrokePoints, {
+                        radius: Math.max(0.5, s.size / 2),
+                        hardness: (s.hardness !== undefined ? s.hardness : 85) / 100,
+                        taperStart: (s.taperStart !== undefined ? s.taperStart : 20) / 100,
+                        taperEnd: (s.taperEnd !== undefined ? s.taperEnd : 20) / 100
+                    });
+                    this._activeStrokePoints = null;
+                }
+                break;
+
+            case 'pencil':
+                if (this._activeStrokePoints && this._activeStrokePoints.length > 0) {
+                    const s = this.toolSettings.pencil || { size: 6, grain: 65, opacity: 85 };
+                    this.applyPencilStroke(this._activeStrokePoints, {
+                        radius: Math.max(0.5, s.size / 2),
+                        grain: (s.grain !== undefined ? s.grain : 65) / 100,
+                        opacity: (s.opacity !== undefined ? s.opacity : 85) / 100
+                    });
+                    this._activeStrokePoints = null;
+                }
+                break;
+
+            case 'smudge':
+                if (this._activeStrokePoints && this._activeStrokePoints.length >= 2) {
+                    const s = this.toolSettings.smudge || { size: 24, strength: 60 };
+                    this.applySmudgeStroke(this._activeStrokePoints, {
+                        radius: Math.max(1, s.size / 2),
+                        strength: (s.strength !== undefined ? s.strength : 60) / 100
+                    });
+                    this._activeStrokePoints = null;
+                }
                 break;
 
             case 'move':
@@ -1962,6 +2022,9 @@ class CompositorEngine {
         for (const layer of this.layers) {
             layer.x += dx;
             layer.y += dy;
+            if (layer.movie) {
+                this._applyMovieCropMeta(layer, rect.x, rect.y, rect.width, rect.height);
+            }
         }
 
         if (this.canvas) {
@@ -2416,6 +2479,11 @@ class CompositorEngine {
                 layer.maskCanvas = newMask;
                 layer.maskCtx = newMaskCtx;
             }
+
+            if (layer.movie) {
+                layer.movie.targetWidth = newLayerW;
+                layer.movie.targetHeight = newLayerH;
+            }
         }
 
         this.guides.vertical = this.guides.vertical.map(v => Math.round(v * scaleX));
@@ -2447,6 +2515,9 @@ class CompositorEngine {
         for (const layer of this.layers) {
             layer.x -= clampedX;
             layer.y -= clampedY;
+            if (layer.movie) {
+                this._applyMovieCropMeta(layer, clampedX, clampedY, clampedW, clampedH);
+            }
         }
 
         if (this.canvas) {
@@ -3564,6 +3635,52 @@ class CompositorEngine {
         if (this._applyRustPixelOp(layer, 'Smudge', (rust, px) =>
             rust.applySmudgeStroke(px, layer.width, layer.height, points, radius, strength, mask)
         )) return true;
+        // JS pixel smudge fallback for Electron/Node
+        const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = imgData.data;
+        const w = layer.width, h = layer.height;
+        const rI = Math.ceil(Math.max(1, radius));
+        const diam = rI * 2 + 1;
+        const str = Math.max(0.05, Math.min(0.98, strength));
+        const carry = new Float32Array(diam * diam * 4);
+        const p0Start = points[0];
+        for (let dy = -rI; dy <= rI; dy++) {
+            for (let dx = -rI; dx <= rI; dx++) {
+                const sx = Math.max(0, Math.min(w - 1, Math.round(p0Start.x) + dx));
+                const sy = Math.max(0, Math.min(h - 1, Math.round(p0Start.y) + dy));
+                const si = (sy * w + sx) * 4, ci = ((dy + rI) * diam + (dx + rI)) * 4;
+                carry[ci] = data[si]; carry[ci + 1] = data[si + 1]; carry[ci + 2] = data[si + 2]; carry[ci + 3] = data[si + 3];
+            }
+        }
+        for (let i = 1; i < points.length; i++) {
+            const p0 = points[i - 1], p1 = points[i];
+            const seg = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+            const steps = Math.max(1, Math.ceil(seg / Math.max(1, radius * 0.35)));
+            for (let s = 1; s <= steps; s++) {
+                const t = s / steps;
+                const cx = Math.round(p0.x + (p1.x - p0.x) * t);
+                const cy = Math.round(p0.y + (p1.y - p0.y) * t);
+                for (let dy = -rI; dy <= rI; dy++) {
+                    const py = cy + dy;
+                    if (py < 0 || py >= h) continue;
+                    for (let dx = -rI; dx <= rI; dx++) {
+                        const px = cx + dx;
+                        if (px < 0 || px >= w) continue;
+                        if (mask && mask[py * w + px] === 0) continue;
+                        const dist = Math.hypot(dx, dy);
+                        if (dist > radius) continue;
+                        const f = Math.pow(1 - dist / radius, 2) * str;
+                        const pi = (py * w + px) * 4, ci = ((dy + rI) * diam + (dx + rI)) * 4;
+                        for (let c = 0; c < 4; c++) {
+                            const dv = data[pi + c], cv = carry[ci + c];
+                            data[pi + c] = Math.round(dv + (cv - dv) * f);
+                            carry[ci + c] = cv * str + dv * (1 - str);
+                        }
+                    }
+                }
+            }
+        }
+        layer.ctx.putImageData(imgData, 0, 0);
         this.recordHistory('Smudge');
         this.render();
         return true;
@@ -3736,6 +3853,89 @@ class CompositorEngine {
         layer.gif.activeFrame = -1;
         this.selectGifFrame(layer, nextIdx);
         this.recordHistory('Delete GIF Frame');
+        return true;
+    }
+
+    // --- Movie Layers (.comp v23): playback/scrubbing + Crop/Resize/Trim preservation ---
+
+    _applyMovieCropMeta(layer, cropX, cropY, cropW, cropH) {
+        const m = layer && layer.movie;
+        if (!m) return;
+        const base = m.cropRect || { x: 0, y: 0, width: m.width || layer.width, height: m.height || layer.height };
+        const curW = Math.max(1, m.targetWidth || base.width);
+        const curH = Math.max(1, m.targetHeight || base.height);
+        const scaleX = base.width / curW;
+        const scaleY = base.height / curH;
+        const nx = Math.max(0, Math.min((m.width || base.width) - 1, base.x + Math.round(cropX * scaleX)));
+        const ny = Math.max(0, Math.min((m.height || base.height) - 1, base.y + Math.round(cropY * scaleY)));
+        const nw = Math.max(1, Math.min((m.width || base.width) - nx, Math.round(cropW * scaleX)));
+        const nh = Math.max(1, Math.min((m.height || base.height) - ny, Math.round(cropH * scaleY)));
+        m.cropRect = { x: nx, y: ny, width: nw, height: nh };
+        if (m.targetWidth) m.targetWidth = Math.max(1, cropW);
+        if (m.targetHeight) m.targetHeight = Math.max(1, cropH);
+    }
+
+    addMovieLayer(meta, frameRgba = null, name = null) {
+        const w = Math.max(1, meta.width || this.width);
+        const h = Math.max(1, meta.height || this.height);
+        const layer = this.addLayer(name || (meta.sourcePath ? meta.sourcePath.split(/[\\/]/).pop() : 'Movie Layer'));
+        layer.movie = {
+            sourcePath: meta.sourcePath || '',
+            width: w,
+            height: h,
+            durationSec: Math.max(0, Number(meta.durationSec) || 0),
+            fps: Math.max(1, Number(meta.fps) || 30),
+            currentTimeSec: Math.max(0, Number(meta.currentTimeSec) || 0),
+            trimStartSec: Math.max(0, Number(meta.trimStartSec) || 0),
+            trimEndSec: meta.trimEndSec !== undefined && meta.trimEndSec !== null ? Number(meta.trimEndSec) : null,
+            cropRect: meta.cropRect || null,
+            targetWidth: meta.targetWidth || null,
+            targetHeight: meta.targetHeight || null,
+            muted: !!meta.muted,
+            looped: meta.looped !== false
+        };
+        if (frameRgba && layer.ctx && frameRgba.length === layer.width * layer.height * 4) {
+            const img = layer.ctx.createImageData(layer.width, layer.height);
+            img.data.set(frameRgba);
+            layer.ctx.putImageData(img, 0, 0);
+        }
+        this.recordHistory('Import Movie Layer');
+        this.render();
+        this.notifyUI();
+        return layer;
+    }
+
+    setMovieTrimRange(layer, startSec, endSec = null) {
+        if (!layer || !layer.movie) return false;
+        const dur = Math.max(0, layer.movie.durationSec || 0);
+        const s = Math.max(0, Math.min(dur, Number(startSec) || 0));
+        const e = endSec !== null && endSec !== undefined ? Math.max(s, Math.min(dur, Number(endSec))) : null;
+        layer.movie.trimStartSec = s;
+        layer.movie.trimEndSec = e;
+        if (layer.movie.currentTimeSec < s) layer.movie.currentTimeSec = s;
+        if (e !== null && layer.movie.currentTimeSec > e) layer.movie.currentTimeSec = e;
+        return true;
+    }
+
+    async scrubMovieLayer(layer, timeSec) {
+        if (!layer || !layer.movie || !layer.ctx) return false;
+        const m = layer.movie;
+        const minT = m.trimStartSec || 0;
+        const maxT = m.trimEndSec !== null && m.trimEndSec !== undefined ? m.trimEndSec : (m.durationSec || 0);
+        const clamped = Math.max(minT, Math.min(maxT, Number(timeSec) || 0));
+        m.currentTimeSec = clamped;
+        const rust = this._rustBackend();
+        if (rust && rust.extractMovieFrame && m.sourcePath) {
+            const res = await rust.extractMovieFrame(m.sourcePath, clamped, layer.width, layer.height);
+            if (res && res.success && res.rgba && res.rgba.length === layer.width * layer.height * 4) {
+                const img = layer.ctx.createImageData(layer.width, layer.height);
+                img.data.set(res.rgba);
+                layer.ctx.putImageData(img, 0, 0);
+                this.render();
+                return true;
+            }
+        }
+        this.render();
         return true;
     }
 

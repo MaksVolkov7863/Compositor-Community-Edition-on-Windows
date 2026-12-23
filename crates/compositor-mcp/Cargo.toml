@@ -1,0 +1,14 @@
+[package]
+name = "compositor-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Model Context Protocol (MCP) stdio server exposing Compositor's native Rust image, .comp, PSD, GIF, Movie, and Vision engine to Claude, Codex, and Antigravity"
+
+[dependencies]
+compositor-core = { path = "../compositor-core" }
+compositor-format = { path = "../compositor-format" }
+compositor-render = { path = "../compositor-render" }
+compositor-vision = { path = "../compositor-vision" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

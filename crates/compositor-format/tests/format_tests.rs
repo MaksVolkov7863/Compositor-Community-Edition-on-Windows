@@ -277,3 +277,77 @@ fn test_gif_animation_roundtrip() {
     assert_eq!(decoded.frames[0].rgba[0], 255);
     assert_eq!(decoded.frames[1].rgba[2], 255);
 }
+
+#[test]
+fn test_movie_layer_metadata_and_export_args() {
+    use compositor_format::{
+        build_movie_export_args, parse_ffprobe_json, MovieCropRect, MovieExportOptions,
+        MovieLayerMeta,
+    };
+
+    let sample_probe = r#"{
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1920,
+                "height": 1080,
+                "avg_frame_rate": "30000/1001",
+                "duration": "12.5"
+            },
+            { "codec_type": "audio", "codec_name": "aac" }
+        ],
+        "format": { "duration": "12.5" }
+    }"#;
+    let info = parse_ffprobe_json(sample_probe).expect("parse ffprobe json");
+    assert_eq!((info.width, info.height), (1920, 1080));
+    assert!((info.fps - 29.97).abs() < 0.05);
+    assert!(info.has_audio);
+    assert_eq!(info.codec_name, "h264");
+
+    let mut meta = MovieLayerMeta {
+        source_path: "/videos/clip.mp4".into(),
+        width: info.width,
+        height: info.height,
+        duration_sec: info.duration_sec,
+        fps: info.fps,
+        current_time_sec: 1.0,
+        trim_start_sec: 0.0,
+        trim_end_sec: None,
+        crop_rect: None,
+        target_width: None,
+        target_height: None,
+        muted: false,
+        looped: true,
+    };
+
+    meta.apply_resize(960, 540);
+    meta.apply_crop(100, 50, 400, 300);
+    assert_eq!(
+        meta.crop_rect,
+        Some(MovieCropRect {
+            x: 200,
+            y: 100,
+            width: 800,
+            height: 600,
+        })
+    );
+    meta.set_trim_range(2.0, Some(8.5));
+    assert_eq!(meta.current_time_sec, 2.0);
+    assert_eq!(meta.trim_end_sec, Some(8.5));
+
+    let args = build_movie_export_args(&MovieExportOptions {
+        source_path: meta.source_path.clone(),
+        output_path: "/tmp/out.mp4".into(),
+        trim_start_sec: meta.trim_start_sec,
+        trim_end_sec: meta.trim_end_sec,
+        crop_rect: meta.crop_rect,
+        resize_width: meta.target_width,
+        resize_height: meta.target_height,
+        muted: true,
+    });
+    assert!(args.contains(&"-ss".to_string()));
+    assert!(args.contains(&"-t".to_string()));
+    assert!(args.contains(&"crop=800:600:200:100,scale=400:300".to_string()));
+    assert!(args.contains(&"-an".to_string()));
+}

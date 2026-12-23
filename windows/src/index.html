@@ -21,6 +21,7 @@
                         <div class="dropdown-item" onclick="triggerAction('new-canvas')">New Canvas…<span class="shortcut">Ctrl+N</span></div>
                         <div class="dropdown-item" onclick="triggerAction('open-file')">Open…<span class="shortcut">Ctrl+O</span></div>
                         <div class="dropdown-item" onclick="triggerAction('import-image')">Import Image…</div>
+                        <div class="dropdown-item" onclick="triggerAction('import-movie')">Import Movie…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('save-project')">Save<span class="shortcut">Ctrl+S</span></div>
                         <div class="dropdown-item" onclick="triggerAction('save-as-project')">Save As…<span class="shortcut">Ctrl+Shift+S</span></div>
@@ -83,6 +84,7 @@
                         <div class="dropdown-item" onclick="triggerAction('layer-effects')">Layer Effects…</div>
                         <div class="dropdown-item" onclick="triggerAction('layer-fill-opacity')">Fill Opacity…</div>
                         <div class="dropdown-item" onclick="triggerAction('layer-gif-frames')">GIF Frames…</div>
+                        <div class="dropdown-item" onclick="triggerAction('layer-movie-controls')">Movie Layer…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('flip-layer-h')">Flip Layer Horizontal</div>
                         <div class="dropdown-item" onclick="triggerAction('flip-layer-v')">Flip Layer Vertical</div>
@@ -199,6 +201,15 @@
             <div class="toolbar-divider"></div>
             <button class="tool-btn" data-tool="brush" title="Brush Tool (B)">
                 <svg viewBox="0 0 24 24"><path d="M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.71a1 1 0 0 0-1.42 0l-9.58 9.58c.39.5.69 1.07.87 1.69l8.71-8.71a1 1 0 0 0 0-1.42l-1.42-1.42z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="pen" title="Pen Tool (Tapering / Pressure)">
+                <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="pencil" title="Pencil Tool (Paper Texture)">
+                <svg viewBox="0 0 24 24"><path d="M19.07 4.93a2 2 0 0 0-2.83 0L4 17.17V20h2.83L19.07 7.76a2 2 0 0 0 0-2.83zM6.41 18.5H5.5v-.91l9.9-9.9.91.91-9.9 9.9z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="smudge" title="Smudge Tool">
+                <svg viewBox="0 0 24 24"><path d="M9 11.24V7.5a2.5 2.5 0 0 1 5 0v3.74c1.21-.81 2-2.18 2-3.74C16 5.01 13.99 3 11.5 3S7 5.01 7 7.5c0 1.56.79 2.93 2 3.74zm9.84 4.63-4.54-2.26c-.17-.07-.35-.11-.54-.11H13v-6a1.5 1.5 0 0 0-3 0v10.74l-3.43-.72c-.08-.01-.15-.03-.24-.03-.31 0-.59.13-.79.33l-.79.8 4.94 4.94c.27.27.65.44 1.06.44h6.79c.75 0 1.33-.55 1.44-1.28l.75-5.27c.01-.07.02-.14.02-.2 0-.62-.38-1.16-.91-1.38z"/></svg>
             </button>
             <button class="tool-btn" data-tool="eraser" title="Eraser Tool (E)">
                 <svg viewBox="0 0 24 24"><path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zm-7.07 15.55l3.54-3.54-4.24-4.24-3.54 3.54 4.24 4.24z"/></svg>
@@ -907,10 +918,25 @@
                     <span>%</span>
                 </div>
                 <div class="form-row">
+                    <span class="form-label">Flare Angle:</span>
+                    <input type="range" id="lensFlareAngleSlider" class="option-slider" min="-90" max="90" value="0" style="flex:1" oninput="document.getElementById('lensFlareAngleVal').value=this.value">
+                    <input type="number" id="lensFlareAngleVal" class="option-input" value="0" min="-90" max="90" style="width:52px" onchange="document.getElementById('lensFlareAngleSlider').value=this.value">
+                    <span>°</span>
+                </div>
+                <div class="form-row">
                     <span class="form-label">Starburst:</span>
                     <input type="range" id="lensStarSlider" class="option-slider" min="0" max="200" value="0" style="flex:1" oninput="document.getElementById('lensStarVal').value=this.value">
                     <input type="number" id="lensStarVal" class="option-input" value="0" min="0" max="200" style="width:52px" onchange="document.getElementById('lensStarSlider').value=this.value">
                     <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Starburst Points:</span>
+                    <select id="lensStarPoints" class="option-select" style="flex:1;">
+                        <option value="4">4 Points</option>
+                        <option value="6" selected>6 Points</option>
+                        <option value="8">8 Points</option>
+                        <option value="12">12 Points</option>
+                    </select>
                 </div>
                 <div class="form-row">
                     <span class="form-label">Mist / Halation:</span>
@@ -1048,6 +1074,12 @@
                     </select>
                     <button class="btn btn-secondary" onclick="resetMeshWarpGrid()">Reset</button>
                 </div>
+                <div class="form-row">
+                    <span class="form-label">Bezier Tension:</span>
+                    <input type="range" id="meshTensionSlider" class="option-slider" min="0" max="100" value="50" style="flex:1" oninput="meshWarpState.tension=parseFloat(this.value)/100; document.getElementById('meshTensionVal').value=this.value; drawMeshWarpCanvas();">
+                    <input type="number" id="meshTensionVal" class="option-input" value="50" min="0" max="100" style="width:52px" onchange="meshWarpState.tension=parseFloat(this.value)/100; document.getElementById('meshTensionSlider').value=this.value; drawMeshWarpCanvas();">
+                    <span>%</span>
+                </div>
                 <div style="text-align:center; margin:8px 0;">
                     <div style="font-size:11px; color:var(--text-secondary); margin-bottom:4px;">Drag blue control pins to deform the layer</div>
                     <canvas id="meshWarpCanvas" width="360" height="220" style="border:1px solid var(--border-color); border-radius:4px; background:#18181b; cursor:grab;"></canvas>
@@ -1077,6 +1109,45 @@
             </div>
             <div class="modal-footer">
                 <button class="btn btn-primary" onclick="closeGifFramesModal()">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Movie Layer Controls Dialog (.comp v23) -->
+    <div class="modal-overlay" id="modalMovieLayer">
+        <div class="modal-dialog" style="width:480px;">
+            <div class="modal-header">
+                <span>Movie Layer (.comp v23)</span>
+                <button class="modal-close-btn" onclick="closeMovieLayerModal()">×</button>
+            </div>
+            <div class="modal-content">
+                <div id="movieLayerMetaInfo" style="font-size:12px; color:var(--text-secondary); margin-bottom:10px;">No video loaded</div>
+                <div class="form-row">
+                    <span class="form-label">Scrub Time:</span>
+                    <input type="range" id="movieScrubSlider" class="option-slider" min="0" max="10" step="0.05" value="0" style="flex:1" oninput="handleMovieScrubInput(this.value)">
+                    <span id="movieTimeLabel" style="min-width:56px; font-size:12px; text-align:right;">0.00s</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Trim Start (s):</span>
+                    <input type="number" id="movieTrimStartVal" class="option-input" value="0" min="0" step="0.1" style="width:76px" onchange="updateMovieTrimFromModal()">
+                    <span class="form-label" style="min-width:auto; margin-left:10px;">Trim End (s):</span>
+                    <input type="number" id="movieTrimEndVal" class="option-input" value="0" min="0" step="0.1" style="width:76px" onchange="updateMovieTrimFromModal()">
+                </div>
+                <div class="form-row" style="gap:16px;">
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="checkbox" id="movieMutedCheck" onchange="updateMovieTrimFromModal()"> Mute Audio
+                    </label>
+                    <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                        <input type="checkbox" id="movieLoopedCheck" checked onchange="updateMovieTrimFromModal()"> Loop Playback
+                    </label>
+                </div>
+                <div style="display:flex; gap:8px; margin-top:10px;">
+                    <button class="btn btn-secondary" id="moviePlayBtn" onclick="toggleMoviePlayback()">▶ Play</button>
+                    <button class="btn btn-secondary" onclick="handleExportMovieLayer()">Export Video (Crop/Resize/Trim)…</button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" onclick="closeMovieLayerModal()">Done</button>
             </div>
         </div>
     </div>
@@ -1469,6 +1540,58 @@
                         <span class="option-label">Opacity:</span>
                         <input type="range" class="option-slider" min="1" max="100" value="${s.opacity}" oninput="engine.toolSettings.${engine.currentTool === 'eraser' ? 'eraser' : 'brush'}.opacity=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
                         <input type="text" class="option-input" value="${s.opacity}%" style="width:46px" readonly>
+                    </div>
+                `;
+            } else if (engine.currentTool === 'pen') {
+                const s = engine.toolSettings.pen;
+                bar.innerHTML += `
+                    <div class="option-group">
+                        <span class="option-label">Size:</span>
+                        <input type="range" class="option-slider" min="1" max="120" value="${s.size}" oninput="engine.toolSettings.pen.size=parseInt(this.value); this.nextElementSibling.value=this.value">
+                        <input type="number" class="option-input" value="${s.size}" style="width:46px" onchange="engine.toolSettings.pen.size=parseInt(this.value); this.previousElementSibling.value=this.value">
+                    </div>
+                    <div class="option-group">
+                        <span class="option-label">Taper Start:</span>
+                        <input type="range" class="option-slider" min="0" max="45" value="${s.taperStart}" oninput="engine.toolSettings.pen.taperStart=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
+                        <input type="text" class="option-input" value="${s.taperStart}%" style="width:46px" readonly>
+                    </div>
+                    <div class="option-group">
+                        <span class="option-label">Taper End:</span>
+                        <input type="range" class="option-slider" min="0" max="45" value="${s.taperEnd}" oninput="engine.toolSettings.pen.taperEnd=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
+                        <input type="text" class="option-input" value="${s.taperEnd}%" style="width:46px" readonly>
+                    </div>
+                `;
+            } else if (engine.currentTool === 'pencil') {
+                const s = engine.toolSettings.pencil;
+                bar.innerHTML += `
+                    <div class="option-group">
+                        <span class="option-label">Size:</span>
+                        <input type="range" class="option-slider" min="1" max="80" value="${s.size}" oninput="engine.toolSettings.pencil.size=parseInt(this.value); this.nextElementSibling.value=this.value">
+                        <input type="number" class="option-input" value="${s.size}" style="width:46px" onchange="engine.toolSettings.pencil.size=parseInt(this.value); this.previousElementSibling.value=this.value">
+                    </div>
+                    <div class="option-group">
+                        <span class="option-label">Paper Grain:</span>
+                        <input type="range" class="option-slider" min="0" max="100" value="${s.grain}" oninput="engine.toolSettings.pencil.grain=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
+                        <input type="text" class="option-input" value="${s.grain}%" style="width:46px" readonly>
+                    </div>
+                    <div class="option-group">
+                        <span class="option-label">Opacity:</span>
+                        <input type="range" class="option-slider" min="1" max="100" value="${s.opacity}" oninput="engine.toolSettings.pencil.opacity=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
+                        <input type="text" class="option-input" value="${s.opacity}%" style="width:46px" readonly>
+                    </div>
+                `;
+            } else if (engine.currentTool === 'smudge') {
+                const s = engine.toolSettings.smudge;
+                bar.innerHTML += `
+                    <div class="option-group">
+                        <span class="option-label">Size:</span>
+                        <input type="range" class="option-slider" min="2" max="150" value="${s.size}" oninput="engine.toolSettings.smudge.size=parseInt(this.value); this.nextElementSibling.value=this.value">
+                        <input type="number" class="option-input" value="${s.size}" style="width:46px" onchange="engine.toolSettings.smudge.size=parseInt(this.value); this.previousElementSibling.value=this.value">
+                    </div>
+                    <div class="option-group">
+                        <span class="option-label">Strength:</span>
+                        <input type="range" class="option-slider" min="5" max="98" value="${s.strength}" oninput="engine.toolSettings.smudge.strength=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
+                        <input type="text" class="option-input" value="${s.strength}%" style="width:46px" readonly>
                     </div>
                 `;
             } else if (engine.currentTool === 'wand') {
@@ -1874,7 +1997,9 @@
         function confirmLensEffects() {
             engine.applyLensEffects({
                 anamorphicFlare: (parseFloat(document.getElementById('lensFlareVal').value) || 0) / 100,
+                flareAngle: parseFloat(document.getElementById('lensFlareAngleVal').value) || 0,
                 starburst: (parseFloat(document.getElementById('lensStarVal').value) || 0) / 100,
+                starburstPoints: parseInt(document.getElementById('lensStarPoints').value, 10) || 6,
                 mist: (parseFloat(document.getElementById('lensMistVal').value) || 0) / 100,
                 prism: (parseFloat(document.getElementById('lensPrismVal').value) || 0) / 100,
                 prismFringe: (parseFloat(document.getElementById('lensFringeVal').value) || 60) / 100,
@@ -1997,25 +2122,49 @@
             ctx.clearRect(0, 0, c.width, c.height);
             const layer = engine.getActiveLayer();
             if (layer && layer.canvas) ctx.drawImage(layer.canvas, 0, 0, c.width, c.height);
-            const { cols, rows, points } = meshWarpState;
-            ctx.strokeStyle = 'rgba(96, 165, 250, 0.85)';
-            ctx.lineWidth = 1.5;
-            for (let r = 0; r < rows; r++) {
+            const { cols, rows, points, tension } = meshWarpState;
+            const s = (tension !== undefined ? tension : 0.5) / 3;
+            const drawBezierCurve = (seq) => {
                 ctx.beginPath();
-                for (let col = 0; col < cols; col++) {
-                    const p = points[r * cols + col];
-                    if (col === 0) ctx.moveTo(p[0] * c.width, p[1] * c.height);
-                    else ctx.lineTo(p[0] * c.width, p[1] * c.height);
+                for (let i = 0; i < seq.length - 1; i++) {
+                    const p0 = seq[Math.max(0, i - 1)];
+                    const p1 = seq[i];
+                    const p2 = seq[i + 1];
+                    const p3 = seq[Math.min(seq.length - 1, i + 2)];
+                    const cp1x = (p1[0] + (p2[0] - p0[0]) * s) * c.width;
+                    const cp1y = (p1[1] + (p2[1] - p0[1]) * s) * c.height;
+                    const cp2x = (p2[0] - (p3[0] - p1[0]) * s) * c.width;
+                    const cp2y = (p2[1] - (p3[1] - p1[1]) * s) * c.height;
+                    if (i === 0) ctx.moveTo(p1[0] * c.width, p1[1] * c.height);
+                    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2[0] * c.width, p2[1] * c.height);
                 }
                 ctx.stroke();
+            };
+            ctx.strokeStyle = 'rgba(96, 165, 250, 0.88)';
+            ctx.lineWidth = 1.5;
+            for (let r = 0; r < rows; r++) {
+                const rowPts = [];
+                for (let col = 0; col < cols; col++) rowPts.push(points[r * cols + col]);
+                drawBezierCurve(rowPts);
             }
             for (let col = 0; col < cols; col++) {
+                const colPts = [];
+                for (let r = 0; r < rows; r++) colPts.push(points[r * cols + col]);
+                drawBezierCurve(colPts);
+            }
+            // Draw Bezier tangent handles for active pin
+            if (meshWarpState.activePin >= 0) {
+                const ap = meshWarpState.activePin;
+                const ar = Math.floor(ap / cols), ac = ap % cols;
+                const p = points[ap];
+                const left = points[ar * cols + Math.max(0, ac - 1)];
+                const right = points[ar * cols + Math.min(cols - 1, ac + 1)];
+                const tx = (right[0] - left[0]) * s, ty = (right[1] - left[1]) * s;
+                ctx.strokeStyle = '#fbbf24';
+                ctx.lineWidth = 1;
                 ctx.beginPath();
-                for (let r = 0; r < rows; r++) {
-                    const p = points[r * cols + col];
-                    if (r === 0) ctx.moveTo(p[0] * c.width, p[1] * c.height);
-                    else ctx.lineTo(p[0] * c.width, p[1] * c.height);
-                }
+                ctx.moveTo((p[0] - tx) * c.width, (p[1] - ty) * c.height);
+                ctx.lineTo((p[0] + tx) * c.width, (p[1] + ty) * c.height);
                 ctx.stroke();
             }
             points.forEach((p, idx) => {
@@ -2175,6 +2324,145 @@
             engine.notifyStatus('Animated GIF export requires the native Tauri v2 desktop app.');
         }
 
+        // --- Stage 3: Movie Layer (.comp v23) Import, Scrubber, Playback & Export ---
+        let moviePlayTimer = null;
+
+        function stopMoviePlayback() {
+            if (moviePlayTimer) {
+                clearInterval(moviePlayTimer);
+                moviePlayTimer = null;
+            }
+            const btn = document.getElementById('moviePlayBtn');
+            if (btn) btn.textContent = '▶ Play';
+        }
+
+        function closeMovieLayerModal() {
+            stopMoviePlayback();
+            closeModal('modalMovieLayer');
+        }
+
+        async function handleImportMovie() {
+            if (!window.electronAPI || !window.compositorRust || !window.compositorRust.probeMovie) {
+                engine.notifyStatus('Movie layers require the native Tauri v2 desktop app with FFmpeg.');
+                return;
+            }
+            const res = await window.electronAPI.openFileDialog({
+                title: 'Import Movie Layer',
+                filters: [{ name: 'Video Files (MP4, MOV, WebM, MKV)', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi'] }]
+            });
+            if (res.canceled || !res.filePaths.length) return;
+            const filePath = res.filePaths[0];
+            engine.notifyStatus(`Probing ${baseName(filePath)}…`);
+            const info = await window.compositorRust.probeMovie(filePath);
+            if (!info || !info.success) {
+                engine.notifyStatus(`Couldn't import movie: ${info?.error || 'ffprobe failed'}`);
+                return;
+            }
+            const frame = await window.compositorRust.extractMovieFrame(filePath, 0, engine.width, engine.height);
+            const meta = {
+                sourcePath: filePath,
+                width: info.width,
+                height: info.height,
+                durationSec: info.durationSec,
+                fps: info.fps,
+                currentTimeSec: 0,
+                trimStartSec: 0,
+                trimEndSec: info.durationSec,
+                muted: !info.hasAudio,
+                looped: true
+            };
+            engine.addMovieLayer(meta, frame && frame.success ? frame.rgba : null, baseName(filePath));
+            engine.notifyStatus(`Imported movie layer (${info.width}×${info.height}, ${info.durationSec.toFixed(1)}s).`);
+        }
+
+        function openMovieLayerModal() {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.movie) {
+                engine.notifyStatus('Active layer is not a Movie layer. Use File → Import Movie… first.');
+                return;
+            }
+            const m = layer.movie;
+            const dur = Math.max(0.1, m.durationSec || 1);
+            const cropTxt = m.cropRect ? ` | Crop ${m.cropRect.width}×${m.cropRect.height}` : '';
+            document.getElementById('movieLayerMetaInfo').textContent =
+                `${baseName(m.sourcePath)} — ${m.width}×${m.height} @ ${(m.fps || 30).toFixed(2)} fps (${dur.toFixed(2)}s)${cropTxt}`;
+            const slider = document.getElementById('movieScrubSlider');
+            slider.max = dur.toFixed(2);
+            slider.value = (m.currentTimeSec || 0).toFixed(2);
+            document.getElementById('movieTimeLabel').textContent = `${(m.currentTimeSec || 0).toFixed(2)}s`;
+            document.getElementById('movieTrimStartVal').value = (m.trimStartSec || 0).toFixed(2);
+            document.getElementById('movieTrimEndVal').value = (m.trimEndSec !== null && m.trimEndSec !== undefined ? m.trimEndSec : dur).toFixed(2);
+            document.getElementById('movieMutedCheck').checked = !!m.muted;
+            document.getElementById('movieLoopedCheck').checked = m.looped !== false;
+            openModal('modalMovieLayer');
+        }
+
+        function handleMovieScrubInput(val) {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.movie) return;
+            const t = parseFloat(val) || 0;
+            document.getElementById('movieTimeLabel').textContent = `${t.toFixed(2)}s`;
+            engine.scrubMovieLayer(layer, t);
+        }
+
+        function updateMovieTrimFromModal() {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.movie) return;
+            const start = parseFloat(document.getElementById('movieTrimStartVal').value) || 0;
+            const end = parseFloat(document.getElementById('movieTrimEndVal').value);
+            engine.setMovieTrimRange(layer, start, isNaN(end) ? null : end);
+            layer.movie.muted = document.getElementById('movieMutedCheck').checked;
+            layer.movie.looped = document.getElementById('movieLoopedCheck').checked;
+        }
+
+        function toggleMoviePlayback() {
+            if (moviePlayTimer) { stopMoviePlayback(); return; }
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.movie) return;
+            const btn = document.getElementById('moviePlayBtn');
+            if (btn) btn.textContent = '⏸ Pause';
+            const stepSec = 0.2;
+            moviePlayTimer = setInterval(() => {
+                const l = engine.getActiveLayer();
+                if (!l || !l.movie) { stopMoviePlayback(); return; }
+                const minT = l.movie.trimStartSec || 0;
+                const maxT = l.movie.trimEndSec !== null && l.movie.trimEndSec !== undefined ? l.movie.trimEndSec : (l.movie.durationSec || 1);
+                let nextT = (l.movie.currentTimeSec || 0) + stepSec;
+                if (nextT > maxT) {
+                    if (l.movie.looped !== false) nextT = minT;
+                    else { stopMoviePlayback(); return; }
+                }
+                document.getElementById('movieScrubSlider').value = nextT.toFixed(2);
+                document.getElementById('movieTimeLabel').textContent = `${nextT.toFixed(2)}s`;
+                engine.scrubMovieLayer(l, nextT);
+            }, 200);
+        }
+
+        async function handleExportMovieLayer() {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.movie) {
+                engine.notifyStatus('Select a Movie layer first.');
+                return;
+            }
+            if (!window.compositorRust || !window.compositorRust.exportMovie) {
+                engine.notifyStatus('Movie export requires the native Tauri v2 desktop app.');
+                return;
+            }
+            const m = layer.movie;
+            const res = await window.compositorRust.exportMovie({
+                sourcePath: m.sourcePath,
+                trimStartSec: m.trimStartSec || 0,
+                trimEndSec: m.trimEndSec !== undefined ? m.trimEndSec : null,
+                cropRect: m.cropRect || null,
+                resizeWidth: m.targetWidth || null,
+                resizeHeight: m.targetHeight || null,
+                muted: !!m.muted,
+                defaultPath: baseName(m.sourcePath).replace(/\.[^.]+$/, '') + '_edited.mp4'
+            });
+            if (res && res.success) engine.notifyStatus('Exported Movie layer.');
+            else if (res && !res.canceled) engine.notifyStatus(`Couldn't export movie: ${res.error}`);
+        }
+
         function confirmCameraRaw() {
             const settings = {
                 temperature: parseFloat(document.getElementById('crTempVal').value) || 0,
@@ -2278,6 +2566,7 @@
                 case 'new-canvas': openModal('modalNewCanvas'); break;
                 case 'open-file': handleOpenFile(); break;
                 case 'import-image': handleImportImage(); break;
+                case 'import-movie': handleImportMovie(); break;
                 case 'save-project': handleSaveProject(); break;
                 case 'save-as-project': handleSaveProject(true); break;
                 case 'export-png': handleExportPNG(); break;
@@ -2321,6 +2610,7 @@
                 case 'layer-effects': openLayerEffectsModal(); break;
                 case 'layer-fill-opacity': openModal('modalFillOpacity'); break;
                 case 'layer-gif-frames': openGifFramesModal(); break;
+                case 'layer-movie-controls': openMovieLayerModal(); break;
                 case 'flip-layer-h': engine.flipLayer(true); break;
                 case 'flip-layer-v': engine.flipLayer(false); break;
                 case 'canvas-size': openSizeModal('modalCanvasSize'); break;
@@ -2559,11 +2849,23 @@
             if (window.electronAPI) {
                 const res = await window.electronAPI.openFileDialog({
                     title: 'Import Image',
-                    filters: [{ name: 'Images (PNG, JPEG, WebP, TIFF, HEIC, PSD)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb'] }]
+                    filters: [{ name: 'Images (PNG, JPEG, WebP, GIF, TIFF, HEIC, PSD)', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'heic', 'heif', 'psd', 'psb'] }]
                 });
                 if (res.canceled || !res.filePaths.length) return;
                 const filePath = res.filePaths[0];
                 try {
+                    if (extensionOf(filePath) === 'gif' && window.compositorRust && window.compositorRust.decodeGifFrames) {
+                        const decoded = await window.compositorRust.decodeGifFrames(filePath);
+                        if (decoded && decoded.success && decoded.frames && decoded.frames.length > 0) {
+                            const layer = engine.addLayer(baseName(filePath), decoded.width, decoded.height);
+                            engine.initGifLayer(layer, decoded.frames, decoded.loopCount || 0);
+                            engine.recordHistory('Import Animated GIF');
+                            engine.render();
+                            engine.notifyUI();
+                            engine.notifyStatus(`Imported GIF (${decoded.frames.length} frames). Open Layer → GIF Frames… to edit.`);
+                            return;
+                        }
+                    }
                     addLayerFrom(await decodeImageFile(filePath), baseName(filePath));
                 } catch (err) {
                     engine.notifyStatus(`Couldn't import ${baseName(filePath)}: ${err.message}`);
