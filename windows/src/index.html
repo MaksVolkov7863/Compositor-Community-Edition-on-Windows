@@ -1945,7 +1945,7 @@
         const cursorManager = new CursorManager();
         function applyToolCursor() {
             cursorManager.updateCursor();
-            const c = cursorManager.currentCursor;
+            const c = cursorManager.currentCursor || 'default';
             viewport.style.cursor = c.startsWith('circle-') ? 'crosshair' : c;
         }
         viewport.addEventListener('mouseenter', () => { cursorManager.mouseEnterCanvas(); applyToolCursor(); });
@@ -2168,8 +2168,8 @@
         }
 
         function resetColors() {
-            engine.foregroundColor = '#ffffff';
-            engine.backgroundColor = '#000000';
+            engine.foregroundColor = '#000000';
+            engine.backgroundColor = '#ffffff';
             updateSwatches();
         }
 

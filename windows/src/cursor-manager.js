@@ -72,8 +72,7 @@ class CursorManager {
             case 'zoom':
                 return 'zoom-in';
             case 'pointer':
-                this.currentCursor = 'default';
-                break;
+                return 'default';
             case 'move':
             default:
                 return 'default';

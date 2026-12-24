@@ -197,4 +197,77 @@ describe('P1.1 Native Rust Brush & Eraser Vertical Slice', () => {
             engine.pointerUp();
         }
     });
+
+    test('Pen overlay preview applies start/end taper matching Rust apply_pen_stroke', () => {
+        const engine = CompositorEngine.createHeadless(64, 64);
+        const stampedRadii = [];
+        const mockCtx = {
+            save() {},
+            restore() {},
+            beginPath() {},
+            fill() {},
+            arc(_x, _y, r) { stampedRadii.push(r); },
+            createRadialGradient() { return { addColorStop() {} }; },
+            set fillStyle(_v) {}
+        };
+        engine._drawOverlayStroke(mockCtx, {
+            kind: 'pen',
+            originX: 0,
+            originY: 0,
+            color: [0, 0, 0],
+            radius: 10,
+            hardness: 0.85,
+            opacity: 1.0,
+            taperStart: 0.25,
+            taperEnd: 0.25,
+            isEraser: false,
+            points: [[0, 10, 1.0], [50, 10, 1.0], [100, 10, 1.0]]
+        });
+        assert.ok(stampedRadii.length >= 10, 'Pen stroke should stamp interpolated dabs');
+        const firstR = stampedRadii[0];
+        const midR = stampedRadii[Math.floor(stampedRadii.length / 2)];
+        const lastR = stampedRadii[stampedRadii.length - 1];
+        assert.ok(firstR < midR * 0.25, `Start must taper (got first=${firstR}, mid=${midR})`);
+        assert.ok(lastR < midR * 0.25, `End must taper (got last=${lastR}, mid=${midR})`);
+        assert.ok(Math.abs(midR - 10) < 0.01, `Middle must keep full radius 10 (got ${midR})`);
+    });
+
+    test('Soft Eraser preview uses radial gradient dabs matching Rust paint.rs', () => {
+        const engine = CompositorEngine.createHeadless(32, 32);
+        let gradCalls = 0;
+        const mockCtx = {
+            save() {},
+            restore() {},
+            beginPath() {},
+            fill() {},
+            arc() {},
+            createRadialGradient() { gradCalls++; return { addColorStop() {} }; },
+            set fillStyle(_v) {}
+        };
+        engine._drawOverlayStroke(mockCtx, {
+            originX: 0,
+            originY: 0,
+            color: [255, 255, 255],
+            radius: 12,
+            hardness: 0.5,
+            opacity: 1.0,
+            isEraser: true,
+            points: [[4, 4], [20, 4]]
+        });
+        assert.ok(gradCalls >= 2, 'Soft eraser preview must use radial gradient dabs');
+    });
+
+    test('Crop tool updates cropBox live during pointerMove and CursorManager pointer returns default', () => {
+        const CursorManager = require('../src/cursor-manager.js');
+        const cm = new CursorManager();
+        cm.setTool('pointer');
+        assert.equal(cm.currentCursor, 'default');
+
+        const engine = CompositorEngine.createHeadless(100, 100);
+        engine.currentTool = 'crop';
+        engine.pointerDown(10, 20);
+        engine.pointerMove(60, 70);
+        assert.deepEqual(engine.cropBox, { x: 10, y: 20, width: 50, height: 50 });
+        engine.pointerUp();
+    });
 });
