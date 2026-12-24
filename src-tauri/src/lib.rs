@@ -2706,6 +2706,74 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
     parse_semver_tuple(latest) > parse_semver_tuple(current)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SavedWindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+impl Default for SavedWindowState {
+    fn default() -> Self {
+        Self {
+            x: 100,
+            y: 100,
+            width: 1280,
+            height: 820,
+            maximized: true,
+        }
+    }
+}
+
+fn window_state_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        if !local_app_data.trim().is_empty() {
+            return PathBuf::from(local_app_data)
+                .join("Compositor")
+                .join("window-state.json");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg)
+                .join("compositor")
+                .join("window-state.json");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("compositor")
+                .join("window-state.json");
+        }
+    }
+    std::env::temp_dir().join("compositor-window-state.json")
+}
+
+fn load_window_state() -> Option<SavedWindowState> {
+    let bytes = std::fs::read(window_state_path()).ok()?;
+    let st: SavedWindowState = serde_json::from_slice(&bytes).ok()?;
+    if st.width < 320 || st.height < 240 || st.width > 16384 || st.height > 16384 {
+        return None;
+    }
+    Some(st)
+}
+
+fn save_window_state(state: &SavedWindowState) {
+    let path = window_state_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(state) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 #[tauri::command]
 fn check_for_updates() -> UpdateCheckResult {
     let current = env!("CARGO_PKG_VERSION").to_string();
@@ -3779,6 +3847,78 @@ pub fn run() {
             let check_registry = app.state::<MenuCheckItems>();
             let menu = build_app_menu(app.handle(), &check_registry)?;
             app.set_menu(menu)?;
+
+            if let Some(win) = app.get_webview_window("main") {
+                let initial = load_window_state().unwrap_or_default();
+                let restored_state = Arc::new(Mutex::new(initial.clone()));
+                if initial.width >= 960 && initial.height >= 640 {
+                    let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+                        initial.width,
+                        initial.height,
+                    )));
+                    if initial.x > -8000
+                        && initial.x < 16000
+                        && initial.y > -8000
+                        && initial.y < 16000
+                    {
+                        let _ = win.set_position(tauri::Position::Physical(
+                            tauri::PhysicalPosition::new(initial.x, initial.y),
+                        ));
+                    }
+                }
+                if initial.maximized {
+                    let _ = win.maximize();
+                } else {
+                    let _ = win.unmaximize();
+                }
+
+                let win_clone = win.clone();
+                let state_clone = Arc::clone(&restored_state);
+                win.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Moved(pos) => {
+                        let is_max = win_clone.is_maximized().unwrap_or(false);
+                        if let Ok(mut st) = state_clone.lock() {
+                            st.maximized = is_max;
+                            if !is_max && pos.x > -8000 && pos.y > -8000 {
+                                st.x = pos.x;
+                                st.y = pos.y;
+                            }
+                        }
+                    }
+                    tauri::WindowEvent::Resized(size) => {
+                        let is_max = win_clone.is_maximized().unwrap_or(false);
+                        if let Ok(mut st) = state_clone.lock() {
+                            st.maximized = is_max;
+                            if !is_max && size.width >= 320 && size.height >= 240 {
+                                st.width = size.width;
+                                st.height = size.height;
+                            }
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                        let is_max = win_clone.is_maximized().unwrap_or(false);
+                        if let Ok(mut st) = state_clone.lock() {
+                            st.maximized = is_max;
+                            if !is_max {
+                                if let Ok(pos) = win_clone.outer_position() {
+                                    if pos.x > -8000 && pos.y > -8000 {
+                                        st.x = pos.x;
+                                        st.y = pos.y;
+                                    }
+                                }
+                                if let Ok(size) = win_clone.inner_size() {
+                                    if size.width >= 320 && size.height >= 240 {
+                                        st.width = size.width;
+                                        st.height = size.height;
+                                    }
+                                }
+                            }
+                            save_window_state(&st);
+                        }
+                    }
+                    _ => {}
+                });
+            }
 
             app.on_menu_event(|app_handle, event| {
                 let id = event.id().as_ref();

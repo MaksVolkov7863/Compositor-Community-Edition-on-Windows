@@ -312,13 +312,13 @@ body.has-titlebar-overlay .titlebar {
 .swatch-bg {
     bottom: 2px;
     right: 2px;
-    background-color: #000000;
+    background-color: #ffffff;
 }
 
 .swatch-fg {
     top: 2px;
     left: 2px;
-    background-color: #ffffff;
+    background-color: #000000;
     z-index: 2;
 }
 

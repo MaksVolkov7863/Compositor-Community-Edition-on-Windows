@@ -18,6 +18,7 @@
         "minHeight": 640,
         "decorations": false,
         "resizable": true,
+        "maximized": true,
         "center": true
       }
     ],

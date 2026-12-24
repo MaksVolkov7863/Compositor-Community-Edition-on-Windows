@@ -123,7 +123,7 @@ class CompositorEngine {
         };
 
         // Tools
-        this.currentTool = 'move'; // move, marquee, lasso, wand, crop, eyedropper, heal, brush, eraser, gradient, blur, type, shape, hand, zoom
+        this.currentTool = 'pointer'; // pointer, move, marquee, lasso, wand, object-select, crop, perspective-crop, eyedropper, heal, brush, eraser, gradient, blur, type, shape, hand, zoom
         this.toolSettings = {
             brush: { size: 30, hardness: 80, opacity: 100, smoothing: 0 },
             pen: { size: 8, hardness: 85, taperStart: 20, taperEnd: 20 },
@@ -147,8 +147,8 @@ class CompositorEngine {
         this.textLayerCounter = 1;
 
         // Palette
-        this.foregroundColor = '#ffffff';
-        this.backgroundColor = '#000000';
+        this.foregroundColor = '#000000';
+        this.backgroundColor = '#ffffff';
 
         // Selection
         this.selection = null; // { mask: Uint8Array, width, height, bounds: {x0, y0, x1, y1} }

@@ -231,7 +231,10 @@
     <div class="main-workspace">
         <!-- Left Toolbar -->
         <div class="toolbar" id="toolbar">
-            <button class="tool-btn active" data-tool="move" title="Move & Transform Tool (V)">
+            <button class="tool-btn active" data-tool="pointer" title="Pointer / Cursor Tool (A) — Safe mode">
+                <svg viewBox="0 0 24 24"><path d="M5 3l14 9-6.2 1.4L9.5 20 5 3z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="move" title="Move & Transform Tool (V)">
                 <svg viewBox="0 0 24 24"><path d="M10 2L7 5h2v4H5V7L2 10l3 3v-2h4v4H7l3 3 3-3h-2v-4h4v2l3-3-3-3v2h-4V5h2L10 2z"/></svg>
             </button>
             <button class="tool-btn" data-tool="marquee" title="Marquee Selection Tool (M)">
@@ -4883,6 +4886,7 @@
                 const code = e.code || '';
                 const letter = code.startsWith('Key') ? code.slice(3).toLowerCase() : (e.key || '').toLowerCase();
                 switch (letter) {
+                    case 'a': document.querySelector('[data-tool="pointer"]')?.click(); break;
                     case 'v': document.querySelector('[data-tool="move"]')?.click(); break;
                     case 'm': document.querySelector('[data-tool="marquee"]')?.click(); break;
                     case 'l': document.querySelector('[data-tool="lasso"]')?.click(); break;
