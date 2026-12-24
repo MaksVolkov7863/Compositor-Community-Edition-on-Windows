@@ -123,6 +123,7 @@
 
     // Direct access to native Rust engine commands (100% zero-base64 raw binary IPC)
     root.compositorRust = {
+        checkForUpdates: () => invoke('check_for_updates'),
         checkPathsExist: (paths) => invoke('check_paths_exist', { paths: Array.isArray(paths) ? paths : [] }),
         exportImage: (options) => {
             const bytes = toUint8(options.rgba);

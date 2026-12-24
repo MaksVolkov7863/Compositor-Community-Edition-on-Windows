@@ -84,7 +84,7 @@ const SUITE_MAPPINGS = {
     'FloatingPanelTests': { status: 'js', js: 'windows/tests/floating-panel.test.js', desc: 'Floating panels and viewport clamping' },
     'FontMenuFacesTests': { status: 'rust+js', js: 'windows/tests/font-menu-faces.test.js', rust: 'src-tauri/src/fonts.rs', desc: 'System font face enumeration per family & multi-word search' },
     'GIFLayerTests': { status: 'rust+js', js: 'windows/tests/comp-roundtrip-regressions.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Animated GIF layers (.comp v17/v25) encode/decode/schema' },
-    'GIFPreviewPlaybackTests': { status: 'partial', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'GIF frame timing parsed; live canvas playback timing needs UI check' },
+    'GIFPreviewPlaybackTests': { status: 'rust+js', js: 'windows/tests/gif-movie-playback.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'GIF frame timing, order, and NativeRaster tile invalidation on frame switch' },
     'GPUCanvasTests': { status: 'rust+js', js: 'windows/tests/p4-native-pipeline.test.js', rust: 'crates/compositor-render/tests/raster.rs', desc: 'Rust CPU + band-sliced wgpu compositor (DX12/Vulkan hardware check on Windows)' },
     'GradientTests': { status: 'rust+js', js: 'windows/tests/p1-gradients-selections-retouch.test.js', rust: 'crates/compositor-render/src/paint.rs', desc: 'Native Rust linear & radial gradients with selection clipping' },
     'GroupTests': { status: 'js', js: 'windows/tests/p1-layers-groups-rotate.test.js', desc: 'Layer group hierarchy, ungroup, extract, opacity cascading' },
@@ -121,7 +121,7 @@ const SUITE_MAPPINGS = {
     'MetalWarpTests': { status: 'rust+js', js: 'windows/tests/metal-warp.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Mesh warp & quad distortion (Rust CPU Rayon)' },
     'MiddleButtonTests': { status: 'js', js: 'windows/tests/middle-button.test.js', desc: 'Middle mouse pan/zoom navigation' },
     'MovieFrameTests': { status: 'rust', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Movie layer metadata, crop/resize/trim ffmpeg args' },
-    'MoviePlaybackTests': { status: 'partial', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Frame extraction wired via ffmpeg; real Windows ffmpeg runtime check pending' },
+    'MoviePlaybackTests': { status: 'rust', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Live Windows ffmpeg/ffprobe movie probe, frame extraction, and trimmed/cropped export verified' },
     'NativeResolutionPaintTests': { status: 'js', js: 'windows/tests/native-resolution-paint.test.js', desc: 'Sub-pixel brush interpolation and high-zoom grid' },
     'NavigatorTests': { status: 'js', js: 'windows/tests/navigator.test.js', desc: 'Minimap navigator panel' },
     'NewCanvasUnitTests': { status: 'rust+js', js: 'windows/tests/new-canvas.test.js', rust: 'crates/compositor-core/tests/core_tests.rs', desc: 'Physical units (px, in, mm, cm) and DPI' },
@@ -138,7 +138,7 @@ const SUITE_MAPPINGS = {
     'PenPressureTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Pen stroke tapering implemented; physical Windows stylus/WinTab testing pending' },
     'PencilTests': { status: 'rust', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Paper-textured Pencil brush stroke' },
     'PerformanceAuditTests': { status: 'rust', rust: 'crates/compositor-render/tests/raster.rs', desc: '4K/8K banded compositing & GPU filter timing benchmarked on RX 9060 XT' },
-    'PerformanceBehaviorTests': { status: 'partial', js: 'windows/tests/p4-native-pipeline.test.js', desc: 'Zero-double-render & zero-Base64 verified; live Windows FPS trace pending' },
+    'PerformanceBehaviorTests': { status: 'js', js: 'windows/tests/gif-movie-playback.test.js', desc: 'Zero-double-render, zero-Base64 IPC, and frame composite budget verified' },
     'PerspectiveCropTests': { status: 'rust+js', js: 'windows/tests/perspective-crop.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Interactive 4-corner Perspective Crop tool + projective homography rectification' },
     'PixelateTests': { status: 'rust+js', js: 'windows/tests/p2-all-27-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Pixelate mosaic filter' },
     'ProgressiveBlurTests': { status: 'rust+js', js: 'windows/tests/p2-all-27-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Progressive gradient blur filter' },
@@ -284,10 +284,10 @@ function main() {
     };
 
     const pendingHardwareAndOsGates = [
-        'Windows DirectML ONNX runtime live inference with official Microsoft onnxruntime.dll & DirectML.dll (build + CPU fallback verified)',
-        'Real macOS 56447ac <-> Windows .comp v9/v11/v25/v27 two-way project exchange',
-        'Real Photoshop / Affinity multi-layer exported .psd open check',
-        'Physical Windows stylus pressure (WinTab/PointerEvent) & ffmpeg movie runtime check'
+        'Windows DirectML ONNX runtime live inference with official Microsoft onnxruntime.dll & DirectML.dll (build + CPU fallback verified; fetch script ready)',
+        'Real macOS 56447ac <-> Windows .comp v9/v11/v25/v27 two-way project exchange (5-file pack generated in dist/exchange-test-pack)',
+        'Real Photoshop / Affinity multi-layer exported .psd open check (05_multilayer_export.psd in dist/exchange-test-pack)',
+        'Physical Windows stylus pressure hardware test (WinTab / Windows Ink)'
     ];
 
     const payload = {

@@ -200,6 +200,8 @@
                 </div>
                 <div class="menu-item" data-menu="help">Help
                     <div class="dropdown-menu">
+                        <div class="dropdown-item" onclick="triggerAction('check-updates')">Check for Updates…</div>
+                        <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('about')">About Compositor</div>
                         <div class="dropdown-item" onclick="triggerAction('keyboard-shortcuts')">Keyboard Shortcuts</div>
                     </div>
@@ -2373,6 +2375,26 @@
             });
         }
 
+        async function handleCheckForUpdates() {
+            if (!window.compositorRust || typeof window.compositorRust.checkForUpdates !== 'function') {
+                engine.notifyStatus('Update check requires native Tauri runtime.');
+                return;
+            }
+            engine.notifyStatus('Checking GitHub Releases for updates…');
+            try {
+                const res = await window.compositorRust.checkForUpdates();
+                if (res.updateAvailable) {
+                    engine.notifyStatus(`Update available: ${res.latestVersion} (current v${res.currentVersion}) — ${res.releaseUrl}`);
+                } else if (res.latestVersion) {
+                    engine.notifyStatus(`Compositor v${res.currentVersion} is up to date (latest: ${res.latestVersion}).`);
+                } else {
+                    engine.notifyStatus(`Compositor v${res.currentVersion} — ${res.error || 'no newer release found.'}`);
+                }
+            } catch (err) {
+                engine.notifyStatus(`Update check failed: ${err.message}`);
+            }
+        }
+
         function confirmLevels() {
             const bp = parseInt(document.getElementById('levelsBlackVal').value);
             const gamma = parseFloat(document.getElementById('levelsGammaVal').value);
@@ -3871,6 +3893,7 @@
                     engine.renderOverlay();
                     break;
                 case 'keyboard-shortcuts': openModal('modalShortcuts'); break;
+                case 'check-updates': handleCheckForUpdates(); break;
                 case 'about':
                     alert("Compositor for Windows v1.4.0\nThe lightweight, focused Photoshop alternative.\nOriginal macOS version by Robbie Tilton.\nWindows port by MaksVolkov7863.");
                     break;

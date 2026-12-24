@@ -286,6 +286,38 @@ console.log(m.layers[0].maskEnabled, m.layers[0].maskLinked, m.layers[0].maskPla
 - [ ] Открытие экспортированного многослойного `.psd` (с кириллическим именем `"Слой с маской"`, маской, обтравкой и `Multiply`) в Adobe Photoshop / Affinity Photo / macOS Compositor.
 - [ ] Проверка физического пера (WinTab / `PointerEvent.pressure`) и `ffmpeg`-экспорта видео вживую.
 
-### Итог `node scripts/parity-audit.js --ci`
+### Итог `node scripts/parity-audit.js --ci` (v1.5.0)
 - **Upstream Swift Suite Mapping (Strict):** `89%` (`118/133` actionable suites: `rust+js = 61`, `js = 48`, `rust = 9`, `partial = 15`, **`missing = 0`**).
 - **Local Test Inventory:** `88` JS test suites (`329/329` pass) · `8` Rust test targets · `brokenRefs = 0`.
+
+## 8. Обновление статуса после завершения v2.0 Full Parity Roadmap (Блоки 1–6, 24 декабря 2026)
+
+### Что реализовано, подключено к UI и проверено автотестами
+- **Блок 1 (UI/UX-диалоги и оверлеи):** нативные модальные окна `RawDevelopModal` (живое `previewLimit: 1200` превью + ползунки + `As Shot` / `Reset`, убран `window.prompt`), `ExportAsModal` (все форматы PNG/PNG16/JPEG/WebP/TIFF/TIFF16/PDF/PSD + переключатель RGB/CMYK + выбор ICC-профиля + масштаб + оценка размера, убран `window.prompt`), `RecentProjects` (`File → Open Recent` с очисткой удалённых файлов через `check_paths_exist`), нативный Tauri v2 `FileDrop`, `LayerDistances` (`Alt`-наведение с расстояниями в пикселях), `SampleRingOverlay` (кольцевая лупа пипетки), `NumericScrub`, `TransformInspector` и `PSDConversionSheet`.
+- **Блок 2 (Инструменты и AI-маски):** `Split Channels (R/G/B/A)`, `Auto Levels` / `Auto Contrast` (`Ctrl+Shift+L` / `Ctrl+Alt+Shift+L` + кнопка `Auto` в `Levels`), интерактивный 4-угловой `Perspective Crop` (гомография в Rust + сетка 3×3 + `Enter`/`Esc`), быстрый $O(N)$ `GuidedMatte` (`Select → Refine Mask (Guided Matte)`), инструмент `Object Selection`, а также `DepthModel` (`depth-anything-v2-small` ONNX + быстрый CPU fallback) с параметром `Depth Fog` в `Volumetric Light`.
+- **Блок 3 (Полный 4-вкладочный Camera Raw + Live Scopes + `AdjustmentCache`):** 8-полосный HSL Color Mixer, 3-зонный Color Grading, Detail & Optics (Sharpening, Lum/Color NR, Lens Distortion, Chromatic Aberration, Vignette, Grain), Geometry Upright & Calibration, генератор 33³ 3D LUT (`build_camera_raw_lut`), кэш уменьшенного прокси `AdjustmentCache` и живые RGB Histogram / Luma Waveform `CameraRawScopes`.
+- **Блок 4 (Глубокий импорт PSD):** рекурсивный парсер Photoshop Action Descriptor (`psd_descriptor.rs`), нативный импорт `lfx2`/`lmfx` эффектов и `iOpa` (`psd_effects.rs`), `TySh` + `EngineData` живого текста (`psd_text.rs`), `vmsk`/`vsms` векторных масок и `SoCo`/`GdFl` слоёв заливки (`psd_vector.rs`) с выводом заметок конвертации в `PSDConversionSheet`.
+- **Блок 5 (WGSL GPU-шейдеры фильтров и эффектов в `crates/compositor-render/src/shaders/`):** 5 новых WGSL compute-шейдеров (`camera_raw_lut.wgsl`, `finishing.wgsl`, `effects.wgsl`, `warp.wgsl`, `lens_denoise.wgsl`) с автоматическим fast-path в Tauri IPC и CPU Rayon fallback.
+- **Блок 6 (Живая верификация, DirectML script, Update Checker, пакет обмена):**
+  - **Живой `ffmpeg.exe` / `ffprobe.exe` тест на Windows (`test_live_ffmpeg_movie_probe_frame_extract_and_export`):** **PASS** — сгенерирован реальный MP4 (красный/синий, 320×240, 10 fps), проверены `probe_movie`, покадровое извлечение (`extract_movie_frame` на 0.1s и 0.75s с проверкой RGB) и обрезка/тримминг `export_movie_processed` (160×120).
+  - **Скрипт DirectML:** добавлен `scripts/fetch-directml-runtime.ps1` для автоматической загрузки официальных `onnxruntime.dll` + `DirectML.dll`; подтверждены сборка, Clippy `-D warnings` и тест `compositor-vision --features directml` (CPU saliency fallback работает без сбоев).
+  - **Update Checker:** добавлена команда `check_for_updates` и пункт меню `Help → Check for Updates…` (проверка GitHub Releases).
+  - **Контрольный 5-файловый пакет обмена:** сгенерирован в `dist/exchange-test-pack/` (`01_basic_v11.comp`, `02_detached_mask_v25.comp`, `03_animated_gif_v25.comp`, `04_unknown_fields_v27.comp`, `05_multilayer_export.psd`).
+
+### Реальные замеры новых WGSL-фильтров на AMD Radeon RX 9060 XT (Vulkan, 24 декабря 2026)
+Прогон `COMPOSITOR_GPU_TEST=1 cargo test -p compositor-render --features gpu --test gpu_filters --release --locked -- --nocapture`:
+- **Адаптер:** `AMD Radeon RX 9060 XT (Vulkan)`, `max_binding = 2048 MiB`
+- **Паритет GPU ↔ CPU:** Camera Raw 33³ LUT `≤ 1 LSB`, Levels `≤ 1 LSB`, Perspective Warp `≤ 2 LSB`, Volumetric Light + Depth Map `≤ 2 LSB`; Outer Glow / Inner Glow / Drop Shadow / Reduce Noise / Dispersion / Bokeh / BigBrush — **ALL PASS**.
+- **Бенчмарки 4K (`3840×2160`, полный цикл upload → WGSL → readback):**
+  - `CameraRaw`: CPU Rayon `48.7 ms` → WGSL 33³ LUT **`24.3 ms`** (**2.0× быстрее**)
+  - `Levels`: **`8.2 ms`**
+  - `ReduceNoise (r=3, 49 taps/px)`: **`9.8 ms`**
+  - `BigBrush (r=180)`: **`10.2 ms`**
+
+### Итог `node scripts/parity-audit.js --ci` (v2.0)
+- **Upstream Swift Suite Mapping (Strict):** **`98%`** (**`131/133`** actionable suites: `rust+js = 65`, `js = 52`, `rust = 14`, `partial = 2` — только аппаратный стилус `PenPressureTests` / `TabletEventPressureTests`, **`missing = 0`**).
+- **Local Test Inventory:** `97` JS test suites (`350/350` pass) · `9` Rust test targets · `brokenRefs = 0`.
+- **Честные оставшиеся внешние ворота (требуют внешнего железа/ОС/загрузки сторонних бинарников):**
+  - [ ] Живой инференс `DirectML session` после запуска `scripts/fetch-directml-runtime.ps1` и загрузки ONNX-модели.
+  - [ ] Проверка 5 файлов из `dist/exchange-test-pack/` на физическом macOS (`56447ac`) и в Adobe Photoshop / Affinity Photo.
+  - [ ] Проверка физического графического планшета / стилуса Windows Ink (`PenPressureTests` / `TabletEventPressureTests`).

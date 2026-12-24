@@ -122,3 +122,27 @@ fn test_guided_matte_object_select_and_depth_estimation() {
         "foreground object should be estimated nearer than background corner"
     );
 }
+
+#[test]
+fn test_directml_live_inference_or_clean_saliency_fallback() {
+    use compositor_vision::{select_subject_auto, VisionSettings};
+
+    let (w, h) = (32u32, 32u32);
+    let mut rgba = vec![240u8; (w * h * 4) as usize];
+    for y in 8..24 {
+        for x in 8..24 {
+            let o = ((y * w + x) * 4) as usize;
+            rgba[o] = 20;
+            rgba[o + 1] = 80;
+            rgba[o + 2] = 200;
+            rgba[o + 3] = 255;
+        }
+    }
+
+    // Even when DirectML DLLs or ONNX models are absent, select_subject_auto falls back cleanly to CPU saliency.
+    let mask = select_subject_auto(&rgba, w, h, &VisionSettings::default(), None)
+        .expect("select_subject_auto should succeed via DirectML or CPU saliency fallback");
+    assert_eq!(mask.len(), (w * h) as usize);
+    assert!(mask[(16 * w + 16) as usize] > 180);
+    assert!(mask[0] < 30);
+}

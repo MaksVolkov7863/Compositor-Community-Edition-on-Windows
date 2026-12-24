@@ -1396,3 +1396,112 @@ fn test_psd_deep_lfx2_tysh_vmsk_and_fill_layers() {
         other => panic!("expected Gradient, got {other:?}"),
     }
 }
+
+#[test]
+fn test_live_ffmpeg_movie_probe_frame_extract_and_export() {
+    use compositor_format::{
+        export_movie_processed, extract_movie_frame, probe_movie, MovieCropRect, MovieExportOptions,
+    };
+    use std::process::Command;
+
+    let has_ffmpeg = Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let has_ffprobe = Command::new("ffprobe")
+        .arg("-version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_ffmpeg || !has_ffprobe {
+        eprintln!("[MoviePlaybackTests] ffmpeg/ffprobe not in PATH; skipping live runtime check.");
+        return;
+    }
+
+    let tmp_dir = std::env::temp_dir().join("compositor_live_ffmpeg_test");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sample_mp4 = tmp_dir.join("sample_red_blue.mp4");
+    let exported_mp4 = tmp_dir.join("exported_trimmed.mp4");
+
+    // Generate a deterministic 1.0s 320x240 10fps MP4: 0.0-0.5s solid red, 0.5-1.0s solid blue
+    let gen = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x240:r=10:d=0.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x240:r=10:d=0.5",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[outv]",
+            "-map",
+            "[outv]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&sample_mp4)
+        .output()
+        .expect("run ffmpeg generator");
+    assert!(
+        gen.status.success(),
+        "ffmpeg sample generation failed: {}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+
+    let probe = probe_movie(&sample_mp4).expect("live ffprobe movie");
+    assert_eq!(probe.width, 320);
+    assert_eq!(probe.height, 240);
+    assert!(
+        probe.duration_sec >= 0.85,
+        "duration={}",
+        probe.duration_sec
+    );
+    assert!(probe.fps >= 9.0, "fps={}", probe.fps);
+
+    let f_red = extract_movie_frame(&sample_mp4, 0.1, None, None).expect("extract red frame");
+    assert_eq!(f_red.width, 320);
+    assert_eq!(f_red.height, 240);
+    let mid = (120 * 320 + 160) * 4;
+    assert!(
+        f_red.rgba[mid] > 180 && f_red.rgba[mid + 2] < 60,
+        "expected red frame at t=0.1s, got {:?}",
+        &f_red.rgba[mid..mid + 4]
+    );
+
+    let f_blue = extract_movie_frame(&sample_mp4, 0.75, None, None).expect("extract blue frame");
+    assert!(
+        f_blue.rgba[mid + 2] > 180 && f_blue.rgba[mid] < 60,
+        "expected blue frame at t=0.75s, got {:?}",
+        &f_blue.rgba[mid..mid + 4]
+    );
+
+    // Export cropped + trimmed movie
+    export_movie_processed(&MovieExportOptions {
+        source_path: sample_mp4.to_string_lossy().to_string(),
+        output_path: exported_mp4.to_string_lossy().to_string(),
+        trim_start_sec: 0.1,
+        trim_end_sec: Some(0.5),
+        crop_rect: Some(MovieCropRect {
+            x: 20,
+            y: 20,
+            width: 160,
+            height: 120,
+        }),
+        resize_width: Some(160),
+        resize_height: Some(120),
+        muted: true,
+    })
+    .expect("live ffmpeg export_movie_processed");
+    let exp_probe = probe_movie(&exported_mp4).expect("probe exported movie");
+    assert_eq!(exp_probe.width, 160);
+    assert_eq!(exp_probe.height, 120);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

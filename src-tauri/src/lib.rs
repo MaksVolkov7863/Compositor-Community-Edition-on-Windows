@@ -2676,6 +2676,115 @@ struct RawImageExportHeader {
     default_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCheckResult {
+    current_version: String,
+    latest_version: Option<String>,
+    update_available: bool,
+    release_url: String,
+    notes: Option<String>,
+    error: Option<String>,
+}
+
+fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v
+        .trim()
+        .trim_start_matches('v')
+        .split('-')
+        .next()
+        .unwrap_or("");
+    let mut parts = clean.split('.').filter_map(|p| p.parse::<u32>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    parse_semver_tuple(latest) > parse_semver_tuple(current)
+}
+
+#[tauri::command]
+fn check_for_updates() -> UpdateCheckResult {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let repo_releases =
+        "https://github.com/MaksVolkov7863/Compositor-Community-Edition-on-Windows/releases";
+    let api_url = "https://api.github.com/repos/MaksVolkov7863/Compositor-Community-Edition-on-Windows/releases/latest";
+    let curl = if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "curl"
+    };
+    let output = std::process::Command::new(curl)
+        .args([
+            "-fsSL",
+            "--max-time",
+            "8",
+            "-H",
+            "User-Agent: Compositor-Windows-Updater",
+            "-H",
+            "Accept: application/vnd.github+json",
+            api_url,
+        ])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                let tag = json["tag_name"].as_str().map(|s| s.to_string());
+                let html_url = json["html_url"]
+                    .as_str()
+                    .unwrap_or(repo_releases)
+                    .to_string();
+                let notes = json["name"]
+                    .as_str()
+                    .or_else(|| json["body"].as_str())
+                    .map(|s| s.chars().take(240).collect());
+                let update_available = tag
+                    .as_deref()
+                    .map(|t| is_newer_version(&current, t))
+                    .unwrap_or(false);
+                return UpdateCheckResult {
+                    current_version: current,
+                    latest_version: tag,
+                    update_available,
+                    release_url: html_url,
+                    notes,
+                    error: None,
+                };
+            }
+            UpdateCheckResult {
+                current_version: current,
+                latest_version: None,
+                update_available: false,
+                release_url: repo_releases.to_string(),
+                notes: None,
+                error: Some("Could not parse GitHub release metadata".into()),
+            }
+        }
+        Ok(out) => UpdateCheckResult {
+            current_version: current,
+            latest_version: None,
+            update_available: false,
+            release_url: repo_releases.to_string(),
+            notes: None,
+            error: Some(format!(
+                "No published GitHub release found or network unavailable (HTTP status {})",
+                out.status
+            )),
+        },
+        Err(e) => UpdateCheckResult {
+            current_version: current,
+            latest_version: None,
+            update_available: false,
+            release_url: repo_releases.to_string(),
+            notes: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
 #[tauri::command]
 fn check_paths_exist(paths: Vec<String>) -> Vec<bool> {
     paths
@@ -3703,6 +3812,7 @@ pub fn run() {
             window_close,
             dialog_open_file,
             dialog_save_file,
+            check_for_updates,
             check_paths_exist,
             fs_read_file,
             image_decode,
@@ -3795,9 +3905,18 @@ pub fn run() {
 
 #[cfg(test)]
 mod binary_op_tests {
-    use super::run_pixel_operation;
+    use super::{is_newer_version, run_pixel_operation};
     use serde_json::json;
     use tauri::ipc::IpcResponse;
+
+    #[test]
+    fn semver_update_comparison_handles_v_prefix_and_prerelease() {
+        assert!(is_newer_version("1.4.0", "v1.5.0"));
+        assert!(is_newer_version("1.4.0", "2.0.0"));
+        assert!(!is_newer_version("1.4.0", "v1.4.0"));
+        assert!(!is_newer_version("1.4.0", "v1.3.9"));
+        assert!(is_newer_version("1.4.0", "v1.4.1-beta"));
+    }
 
     fn extract_bytes(resp: tauri::ipc::Response) -> Vec<u8> {
         match resp.body().expect("response body") {
