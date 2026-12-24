@@ -205,6 +205,7 @@ describe('P1.1 Native Rust Brush & Eraser Vertical Slice', () => {
             save() {},
             restore() {},
             beginPath() {},
+            moveTo() {},
             fill() {},
             arc(_x, _y, r) { stampedRadii.push(r); },
             createRadialGradient() { return { addColorStop() {} }; },

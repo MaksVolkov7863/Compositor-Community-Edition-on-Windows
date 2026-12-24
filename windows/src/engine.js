@@ -126,7 +126,7 @@ class CompositorEngine {
         this.currentTool = 'pointer'; // pointer, move, marquee, lasso, wand, object-select, crop, perspective-crop, eyedropper, heal, brush, eraser, gradient, blur, type, shape, hand, zoom
         this.toolSettings = {
             brush: { size: 30, hardness: 80, opacity: 100, smoothing: 0 },
-            pen: { size: 8, hardness: 85, taperStart: 20, taperEnd: 20 },
+            pen: { size: 8, hardness: 90, taperStart: 0, taperEnd: 0 },
             pencil: { size: 6, grain: 65, opacity: 85 },
             smudge: { size: 24, strength: 60 },
             eraser: { size: 30, hardness: 80, opacity: 100 },
@@ -1241,13 +1241,13 @@ class CompositorEngine {
                     ? (toolCfg.opacity !== undefined ? toolCfg.opacity / 100 : 0.85)
                     : (this.currentTool === 'smudge' ? 0.22 : 1.0);
                 const hardness = this.currentTool === 'pen'
-                    ? (toolCfg.hardness !== undefined ? toolCfg.hardness / 100 : 0.85)
+                    ? (toolCfg.hardness !== undefined ? toolCfg.hardness / 100 : 0.9)
                     : (this.currentTool === 'smudge' ? 0.15 : 0.9);
                 const taperStart = this.currentTool === 'pen'
-                    ? (toolCfg.taperStart !== undefined ? toolCfg.taperStart / 100 : 0.2)
+                    ? (toolCfg.taperStart !== undefined ? toolCfg.taperStart / 100 : 0)
                     : 0;
                 const taperEnd = this.currentTool === 'pen'
-                    ? (toolCfg.taperEnd !== undefined ? toolCfg.taperEnd / 100 : 0.2)
+                    ? (toolCfg.taperEnd !== undefined ? toolCfg.taperEnd / 100 : 0)
                     : 0;
                 overlayStrokes.push({
                     kind: this.currentTool,
@@ -1483,19 +1483,48 @@ class CompositorEngine {
 
             if (s.kind === 'pen') {
                 const rBase = Math.max(0.5, Math.min(200, r));
-                const ts = Math.max(0, Math.min(0.45, s.taperStart ?? 0.2));
-                const te = Math.max(0, Math.min(0.45, s.taperEnd ?? 0.2));
+                const ts = Math.max(0, Math.min(0.45, s.taperStart ?? 0));
+                const te = Math.max(0, Math.min(0.45, s.taperEnd ?? 0));
+                const hasTaper = ts > 1e-4 || te > 1e-4;
+                // Fast, crisp path when no tapering is active: exact diameter 2 * rBase, zero lag
+                if (!hasTaper) {
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.lineWidth = Math.max(1, rBase * 2);
+                    ctx.globalAlpha = opacity;
+                    ctx.strokeStyle = `rgb(${rgbStr})`;
+                    ctx.fillStyle = ctx.strokeStyle;
+                    if (s.points.length === 1) {
+                        ctx.beginPath();
+                        ctx.arc(s.points[0][0] + ox, s.points[0][1] + oy, rBase, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else {
+                        ctx.beginPath();
+                        ctx.moveTo(s.points[0][0] + ox, s.points[0][1] + oy);
+                        for (let i = 1; i < s.points.length; i++) {
+                            ctx.lineTo(s.points[i][0] + ox, s.points[i][1] + oy);
+                        }
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                    return;
+                }
+                // Tapered pen: fast solid circles (no per-dab radialGradient overhead) matching Rust rad
+                ctx.fillStyle = `rgba(${rgbStr}, ${opacity.toFixed(3)})`;
                 if (s.points.length === 1) {
                     const first = s.points[0];
                     const p = Math.max(0.1, Math.min(1.5, first[2] ?? 1));
-                    stampDab(first[0] + ox, first[1] + oy, Math.max(0.5, rBase * p), p);
+                    ctx.beginPath();
+                    ctx.arc(first[0] + ox, first[1] + oy, Math.max(0.5, rBase * p), 0, Math.PI * 2);
+                    ctx.fill();
                 } else {
                     const cumLen = new Float64Array(s.points.length);
                     for (let i = 1; i < s.points.length; i++) {
                         cumLen[i] = cumLen[i - 1] + Math.hypot(s.points[i][0] - s.points[i - 1][0], s.points[i][1] - s.points[i - 1][1]);
                     }
                     const totalLen = Math.max(1e-3, cumLen[s.points.length - 1]);
-                    const stepDenom = Math.max(0.5, rBase * 0.25);
+                    const stepDenom = Math.max(1.0, rBase * 0.4);
+                    ctx.beginPath();
                     for (let i = 1; i < s.points.length; i++) {
                         const p0 = s.points[i - 1];
                         const p1 = s.points[i];
@@ -1505,16 +1534,18 @@ class CompositorEngine {
                         const p1Pr = p1[2] ?? 1;
                         for (let st = 0; st <= steps; st++) {
                             const t = st / steps;
-                            const x = p0[0] + (p1[0] - p0[0]) * t;
-                            const y = p0[1] + (p1[1] - p0[1]) * t;
+                            const x = p0[0] + (p1[0] - p0[0]) * t + ox;
+                            const y = p0[1] + (p1[1] - p0[1]) * t + oy;
                             const pr = Math.max(0.1, Math.min(1.5, p0Pr + (p1Pr - p0Pr) * t));
                             const arc = (cumLen[i - 1] + segLen * t) / totalLen;
                             const taperS = (ts > 1e-4 && arc < ts) ? (arc / ts) : 1.0;
                             const taperE = (te > 1e-4 && arc > 1.0 - te) ? ((1.0 - arc) / te) : 1.0;
                             const rad = Math.max(0.5, rBase * pr * Math.min(taperS, taperE));
-                            stampDab(x + ox, y + oy, rad, pr);
+                            ctx.moveTo(x + rad, y);
+                            ctx.arc(x, y, rad, 0, Math.PI * 2);
                         }
                     }
+                    ctx.fill();
                 }
                 ctx.restore();
                 return;
@@ -1908,8 +1939,11 @@ class CompositorEngine {
                     const lx = docX - activeLayer.x, ly = docY - activeLayer.y;
                     const last = this._activeStrokePoints[this._activeStrokePoints.length - 1];
                     const dist = Math.hypot(lx - last.x, ly - last.y);
-                    // Simulate smooth velocity-based pressure for mouse input
-                    const pressure = Math.max(0.35, Math.min(1.0, 1.0 - dist / 80));
+                    // Keep full consistent pressure for Pen with mouse so diameter never shrinks unexpectedly;
+                    // Pencil uses mild velocity modulation for natural graphite shading.
+                    const pressure = this.currentTool === 'pencil'
+                        ? Math.max(0.5, Math.min(1.0, 1.0 - dist / 120))
+                        : 1.0;
                     this._activeStrokePoints.push({ x: lx, y: ly, pressure });
                     this.renderOverlay();
                 }
@@ -2045,14 +2079,14 @@ class CompositorEngine {
 
             case 'pen':
                 if (this._activeStrokePoints && this._activeStrokePoints.length > 0) {
-                    const s = this.toolSettings.pen || { size: 8, hardness: 85, taperStart: 20, taperEnd: 20 };
+                    const s = this.toolSettings.pen || { size: 8, hardness: 90, taperStart: 0, taperEnd: 0 };
                     const pts = this._activeStrokePoints;
                     this._activeStrokePoints = null;
                     this.applyPenStroke(pts, {
                         radius: Math.max(0.5, s.size / 2),
-                        hardness: (s.hardness !== undefined ? s.hardness : 85) / 100,
-                        taperStart: (s.taperStart !== undefined ? s.taperStart : 20) / 100,
-                        taperEnd: (s.taperEnd !== undefined ? s.taperEnd : 20) / 100
+                        hardness: (s.hardness !== undefined ? s.hardness : 90) / 100,
+                        taperStart: (s.taperStart !== undefined ? s.taperStart : 0) / 100,
+                        taperEnd: (s.taperEnd !== undefined ? s.taperEnd : 0) / 100
                     });
                     this.renderOverlay();
                 }

@@ -3851,65 +3851,76 @@ pub fn run() {
             if let Some(win) = app.get_webview_window("main") {
                 let initial = load_window_state().unwrap_or_default();
                 let restored_state = Arc::new(Mutex::new(initial.clone()));
-                if initial.width >= 960 && initial.height >= 640 {
-                    let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
-                        initial.width,
-                        initial.height,
-                    )));
-                    if initial.x > -8000
-                        && initial.x < 16000
-                        && initial.y > -8000
-                        && initial.y < 16000
-                    {
-                        let _ = win.set_position(tauri::Position::Physical(
-                            tauri::PhysicalPosition::new(initial.x, initial.y),
-                        ));
-                    }
-                }
                 if initial.maximized {
                     let _ = win.maximize();
                 } else {
                     let _ = win.unmaximize();
+                    if initial.width >= 960 && initial.height >= 640 {
+                        let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+                            initial.width,
+                            initial.height,
+                        )));
+                        if initial.x > -8000
+                            && initial.x < 16000
+                            && initial.y > -8000
+                            && initial.y < 16000
+                        {
+                            let _ = win.set_position(tauri::Position::Physical(
+                                tauri::PhysicalPosition::new(initial.x, initial.y),
+                            ));
+                        }
+                    }
                 }
 
                 let win_clone = win.clone();
                 let state_clone = Arc::clone(&restored_state);
                 win.on_window_event(move |event| match event {
                     tauri::WindowEvent::Moved(pos) => {
-                        let is_max = win_clone.is_maximized().unwrap_or(false);
-                        if let Ok(mut st) = state_clone.lock() {
-                            st.maximized = is_max;
-                            if !is_max && pos.x > -8000 && pos.y > -8000 {
-                                st.x = pos.x;
-                                st.y = pos.y;
+                        if win_clone.is_minimized().unwrap_or(false) {
+                            return;
+                        }
+                        if let Ok(is_max) = win_clone.is_maximized() {
+                            if let Ok(mut st) = state_clone.lock() {
+                                st.maximized = is_max;
+                                if !is_max && pos.x > -8000 && pos.y > -8000 {
+                                    st.x = pos.x;
+                                    st.y = pos.y;
+                                }
                             }
                         }
                     }
                     tauri::WindowEvent::Resized(size) => {
-                        let is_max = win_clone.is_maximized().unwrap_or(false);
-                        if let Ok(mut st) = state_clone.lock() {
-                            st.maximized = is_max;
-                            if !is_max && size.width >= 320 && size.height >= 240 {
-                                st.width = size.width;
-                                st.height = size.height;
+                        if win_clone.is_minimized().unwrap_or(false) {
+                            return;
+                        }
+                        if let Ok(is_max) = win_clone.is_maximized() {
+                            if let Ok(mut st) = state_clone.lock() {
+                                st.maximized = is_max;
+                                if !is_max && size.width >= 320 && size.height >= 240 {
+                                    st.width = size.width;
+                                    st.height = size.height;
+                                }
                             }
                         }
                     }
-                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
-                        let is_max = win_clone.is_maximized().unwrap_or(false);
+                    tauri::WindowEvent::CloseRequested { .. } => {
                         if let Ok(mut st) = state_clone.lock() {
-                            st.maximized = is_max;
-                            if !is_max {
-                                if let Ok(pos) = win_clone.outer_position() {
-                                    if pos.x > -8000 && pos.y > -8000 {
-                                        st.x = pos.x;
-                                        st.y = pos.y;
-                                    }
+                            if !win_clone.is_minimized().unwrap_or(false) {
+                                if let Ok(is_max) = win_clone.is_maximized() {
+                                    st.maximized = is_max;
                                 }
-                                if let Ok(size) = win_clone.inner_size() {
-                                    if size.width >= 320 && size.height >= 240 {
-                                        st.width = size.width;
-                                        st.height = size.height;
+                                if !st.maximized {
+                                    if let Ok(pos) = win_clone.outer_position() {
+                                        if pos.x > -8000 && pos.y > -8000 {
+                                            st.x = pos.x;
+                                            st.y = pos.y;
+                                        }
+                                    }
+                                    if let Ok(size) = win_clone.inner_size() {
+                                        if size.width >= 320 && size.height >= 240 {
+                                            st.width = size.width;
+                                            st.height = size.height;
+                                        }
                                     }
                                 }
                             }
