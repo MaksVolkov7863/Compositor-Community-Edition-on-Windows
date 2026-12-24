@@ -373,12 +373,14 @@
                 engine.ctx.putImageData(img, 0, 0);
                 engine.renderBackend = bytes.at(-1) ? 'Rust · wgpu' : 'Rust · CPU';
                 engine.renderFallbackReason = null;
+                engine._clearPendingBrushStrokesFor?.(snapshot);
                 engine.notifyUI?.();
             } catch (error) {
                 this.lastErrorFallback = true;
                 snapshot.nativeSceneSupported = false;
                 engine.renderBackend = null;
                 engine.renderFallbackReason = 'render-error';
+                engine._clearPendingBrushStrokesFor?.(null);
                 engine.notifyStatus('Using canvas preview. ' + error);
                 engine.render?.();
             }

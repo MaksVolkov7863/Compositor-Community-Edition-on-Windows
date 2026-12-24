@@ -146,4 +146,36 @@ describe('P1.1 Native Rust Brush & Eraser Vertical Slice', () => {
             engine.isHeadless = true;
         }
     });
+
+    test('pointerUp retains overlay preview stroke until async Rust paintBrush finishes (no flicker)', async () => {
+        const engine = CompositorEngine.createHeadless(8, 8);
+        engine.currentTool = 'brush';
+        engine.isHeadless = false;
+        let resolveBrush = null;
+        const prevRust = globalThis.window?.compositorRust;
+        globalThis.window = globalThis.window || {};
+        globalThis.window.compositorRust = {
+            paintBrush: (px) => new Promise((resolve) => {
+                resolveBrush = () => resolve(new Uint8ClampedArray(px));
+            })
+        };
+        try {
+            engine.pointerDown(1, 1);
+            engine.pointerMove(5, 5);
+            engine.pointerUp();
+            // Stroke must stay in _pendingNativeBrushStrokes while Rust IPC is still in flight
+            assert.equal(engine._nativeBrushStroke, null);
+            assert.equal(engine._pendingNativeBrushStrokes.length, 1);
+
+            // Let microtask queue reach paintBrush, then resolve it
+            await new Promise(r => setTimeout(r, 10));
+            assert.equal(typeof resolveBrush, 'function');
+            resolveBrush();
+            await new Promise(r => setTimeout(r, 20));
+            assert.equal(engine._pendingNativeBrushStrokes.length, 0);
+        } finally {
+            globalThis.window.compositorRust = prevRust;
+            engine.isHeadless = true;
+        }
+    });
 });

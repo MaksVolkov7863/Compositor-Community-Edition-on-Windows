@@ -1220,36 +1220,47 @@ class CompositorEngine {
             this.overlayCtx.restore();
         }
 
+        const overlayStrokes = [];
+        if (Array.isArray(this._pendingNativeBrushStrokes) && this._pendingNativeBrushStrokes.length > 0) {
+            overlayStrokes.push(...this._pendingNativeBrushStrokes);
+        }
         if (this._nativeBrushStroke && this._nativeBrushStroke.points.length > 0) {
-            const s = this._nativeBrushStroke;
+            overlayStrokes.push(this._nativeBrushStroke);
+        }
+        if (overlayStrokes.length > 0) {
             const ctx = this.overlayCtx;
             if (ctx && typeof ctx.save === 'function') {
-                ctx.save();
-                ctx.lineCap = 'round';
-                ctx.lineJoin = 'round';
-                ctx.lineWidth = Math.max(1, s.radius * 2);
-                ctx.globalAlpha = Math.max(0.15, Math.min(0.85, s.opacity));
-                ctx.strokeStyle = s.isEraser
-                    ? 'rgba(255, 255, 255, 0.5)'
-                    : `rgb(${s.color[0]}, ${s.color[1]}, ${s.color[2]})`;
-                ctx.fillStyle = ctx.strokeStyle;
-                const ox = s.originX;
-                const oy = s.originY;
-                if (s.points.length === 1) {
-                    if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+                for (const s of overlayStrokes) {
+                    if (!s || !s.points || s.points.length === 0) continue;
+                    ctx.save();
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.lineWidth = Math.max(1, s.radius * 2);
+                    ctx.globalAlpha = s.isEraser
+                        ? Math.max(0.25, Math.min(0.7, s.opacity))
+                        : Math.max(0.05, Math.min(1.0, s.opacity));
+                    ctx.strokeStyle = s.isEraser
+                        ? 'rgba(255, 255, 255, 0.5)'
+                        : `rgb(${s.color[0]}, ${s.color[1]}, ${s.color[2]})`;
+                    ctx.fillStyle = ctx.strokeStyle;
+                    const ox = s.originX;
+                    const oy = s.originY;
+                    if (s.points.length === 1) {
+                        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+                            ctx.beginPath();
+                            ctx.arc(s.points[0][0] + ox, s.points[0][1] + oy, s.radius, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    } else if (typeof ctx.beginPath === 'function') {
                         ctx.beginPath();
-                        ctx.arc(s.points[0][0] + ox, s.points[0][1] + oy, s.radius, 0, Math.PI * 2);
-                        ctx.fill();
+                        ctx.moveTo(s.points[0][0] + ox, s.points[0][1] + oy);
+                        for (let i = 1; i < s.points.length; i++) {
+                            ctx.lineTo(s.points[i][0] + ox, s.points[i][1] + oy);
+                        }
+                        ctx.stroke();
                     }
-                } else if (typeof ctx.beginPath === 'function') {
-                    ctx.beginPath();
-                    ctx.moveTo(s.points[0][0] + ox, s.points[0][1] + oy);
-                    for (let i = 1; i < s.points.length; i++) {
-                        ctx.lineTo(s.points[i][0] + ox, s.points[i][1] + oy);
-                    }
-                    ctx.stroke();
+                    ctx.restore();
                 }
-                ctx.restore();
             }
         }
 
@@ -1318,6 +1329,31 @@ class CompositorEngine {
         };
     }
 
+    _removePendingBrushStroke(stroke) {
+        if (!Array.isArray(this._pendingNativeBrushStrokes)) return;
+        const idx = this._pendingNativeBrushStrokes.indexOf(stroke);
+        if (idx !== -1) {
+            this._pendingNativeBrushStrokes.splice(idx, 1);
+            this.renderOverlay();
+        }
+    }
+
+    _clearPendingBrushStrokesFor(snapshot = null) {
+        if (!Array.isArray(this._pendingNativeBrushStrokes) || this._pendingNativeBrushStrokes.length === 0) return;
+        const before = this._pendingNativeBrushStrokes.length;
+        if (!snapshot) {
+            this._pendingNativeBrushStrokes = [];
+        } else {
+            const targetRev = snapshot.revision;
+            this._pendingNativeBrushStrokes = this._pendingNativeBrushStrokes.filter(
+                s => !s._committed || (s._targetRevision !== undefined && targetRev !== undefined && s._targetRevision > targetRev)
+            );
+        }
+        if (this._pendingNativeBrushStrokes.length !== before) {
+            this.renderOverlay();
+        }
+    }
+
     _commitNativeBrushStroke(stroke) {
         if (!stroke || !stroke.layer || !stroke.points.length) return false;
         const layer = stroke.layer;
@@ -1332,12 +1368,37 @@ class CompositorEngine {
             points: stroke.points,
             spacing: 0.2
         };
-        return this._applyRustPixelOp(
+        if (!Array.isArray(this._pendingNativeBrushStrokes)) {
+            this._pendingNativeBrushStrokes = [];
+        }
+        this._pendingNativeBrushStrokes.push(stroke);
+        const started = this._applyRustPixelOp(
             layer,
             label,
             (rust, px) => rust.paintBrush(px, layer.width, layer.height, brushSpec, mask),
-            { targetMask: stroke.targetMask }
+            {
+                targetMask: stroke.targetMask,
+                onApplied: () => {
+                    stroke._committed = true;
+                    const snap = this.history[this.historyIndex];
+                    stroke._targetRevision = snap ? snap.revision : undefined;
+                    // If Canvas 2D rendered synchronously (no async NativeRaster present pending), clear immediately.
+                    const awaitingNative = Boolean(
+                        this.nativeRaster &&
+                        typeof this.nativeRaster.canPresent === 'function' &&
+                        this.nativeRaster.canPresent(this)
+                    );
+                    if (!awaitingNative) {
+                        this._removePendingBrushStroke(stroke);
+                    }
+                },
+                onCancelled: () => this._removePendingBrushStroke(stroke)
+            }
         );
+        if (!started) {
+            this._removePendingBrushStroke(stroke);
+        }
+        return started;
     }
 
     pointerCancel() {
@@ -1688,8 +1749,8 @@ class CompositorEngine {
                 if (this._nativeBrushStroke) {
                     const stroke = this._nativeBrushStroke;
                     this._nativeBrushStroke = null;
-                    this.renderOverlay();
                     this._commitNativeBrushStroke(stroke);
+                    this.renderOverlay();
                     return;
                 }
                 this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
@@ -2326,9 +2387,13 @@ class CompositorEngine {
         this._filterQueues ??= new WeakMap();
         const runTask = async (ctx = null) => {
             if (ctx && (ctx.isStale() || this.opQueue !== opQueue)) {
+                if (options.onCancelled) options.onCancelled();
                 return;
             }
-            if (!this.layers.includes(layer)) return;
+            if (!this.layers.includes(layer)) {
+                if (options.onCancelled) options.onCancelled();
+                return;
+            }
             const revision = this.history[this.historyIndex];
             const image = targetCtx.getImageData(0, 0, layer.width, layer.height);
             const output = await fn(rust, image.data, ctx);
@@ -2338,6 +2403,7 @@ class CompositorEngine {
                 if (this.opQueue === opQueue) {
                     this.notifyStatus(`${historyLabel} cancelled because the document changed.`);
                 }
+                if (options.onCancelled) options.onCancelled();
                 return;
             }
             if (output?.length !== image.data.length) throw new Error('Invalid filter output');
@@ -2357,6 +2423,7 @@ class CompositorEngine {
             )
             : (this._filterQueues.get(layer) || Promise.resolve()).then(() => runTask(null))
         ).catch(error => {
+            if (options.onCancelled) options.onCancelled();
             if (this.opQueue === opQueue) {
                 this.notifyStatus(historyLabel + ' failed: ' + error);
             }
