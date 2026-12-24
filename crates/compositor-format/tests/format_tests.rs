@@ -1181,3 +1181,218 @@ fn test_raw_memory_guard_rejection_and_develop_pipeline() {
         assert_ne!(changed.rgba16, plain.rgba16);
     }
 }
+
+#[test]
+fn test_psd_deep_lfx2_tysh_vmsk_and_fill_layers() {
+    use compositor_format::psd_effects::parse_lfx2_block;
+    use compositor_format::psd_text::parse_tysh_block;
+    use compositor_format::psd_vector::{
+        parse_gdfl_block, parse_soco_block, parse_vmsk_block, PsdFillLayer,
+    };
+
+    fn push_unicode(out: &mut Vec<u8>, s: &str) {
+        let units: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+        out.extend_from_slice(&(units.len() as u32).to_be_bytes());
+        for u in units {
+            out.extend_from_slice(&u.to_be_bytes());
+        }
+    }
+    fn push_key(out: &mut Vec<u8>, key: &str) {
+        if key.len() == 4 {
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(key.as_bytes());
+        } else {
+            out.extend_from_slice(&(key.len() as u32).to_be_bytes());
+            out.extend_from_slice(key.as_bytes());
+        }
+    }
+    fn push_bool(out: &mut Vec<u8>, key: &str, v: bool) {
+        push_key(out, key);
+        out.extend_from_slice(b"bool");
+        out.push(u8::from(v));
+    }
+    fn push_doub(out: &mut Vec<u8>, key: &str, v: f64) {
+        push_key(out, key);
+        out.extend_from_slice(b"doub");
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_untf(out: &mut Vec<u8>, key: &str, unit: &[u8; 4], v: f64) {
+        push_key(out, key);
+        out.extend_from_slice(b"UntF");
+        out.extend_from_slice(unit);
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_enum(out: &mut Vec<u8>, key: &str, ty: &str, val: &str) {
+        push_key(out, key);
+        out.extend_from_slice(b"enum");
+        push_key(out, ty);
+        push_key(out, val);
+    }
+    fn push_rgb_obj(out: &mut Vec<u8>, key: &str, r: f64, g: f64, b: f64) {
+        push_key(out, key);
+        out.extend_from_slice(b"Objc");
+        push_unicode(out, "");
+        push_key(out, "RGBC");
+        out.extend_from_slice(&3u32.to_be_bytes());
+        push_doub(out, "Rd  ", r);
+        push_doub(out, "Grn ", g);
+        push_doub(out, "Bl  ", b);
+    }
+
+    // 1. Build lfx2 with Drop Shadow + Outer Glow + Stroke + Color Overlay + Bevel warning
+    let mut lfx = Vec::new();
+    lfx.extend_from_slice(&0u32.to_be_bytes()); // obj version
+    lfx.extend_from_slice(&16u32.to_be_bytes()); // desc version
+    push_unicode(&mut lfx, "");
+    push_key(&mut lfx, "Lefx");
+    lfx.extend_from_slice(&6u32.to_be_bytes());
+    push_bool(&mut lfx, "masterFXSwitch", true);
+
+    // DrSh
+    push_key(&mut lfx, "DrSh");
+    lfx.extend_from_slice(b"Objc");
+    push_unicode(&mut lfx, "");
+    push_key(&mut lfx, "DrSh");
+    lfx.extend_from_slice(&6u32.to_be_bytes());
+    push_bool(&mut lfx, "enab", true);
+    push_rgb_obj(&mut lfx, "Clr ", 10.0, 20.0, 30.0);
+    push_untf(&mut lfx, "Opct", b"#Prc", 80.0);
+    push_untf(&mut lfx, "lagl", b"#Ang", 135.0);
+    push_untf(&mut lfx, "Dstn", b"#Pxl", 9.0);
+    push_untf(&mut lfx, "blur", b"#Pxl", 12.0);
+
+    // OrGl
+    push_key(&mut lfx, "OrGl");
+    lfx.extend_from_slice(b"Objc");
+    push_unicode(&mut lfx, "");
+    push_key(&mut lfx, "OrGl");
+    lfx.extend_from_slice(&4u32.to_be_bytes());
+    push_bool(&mut lfx, "enab", true);
+    push_rgb_obj(&mut lfx, "Clr ", 255.0, 255.0, 0.0);
+    push_untf(&mut lfx, "Opct", b"#Prc", 60.0);
+    push_untf(&mut lfx, "blur", b"#Pxl", 15.0);
+
+    // FrFX (Stroke)
+    push_key(&mut lfx, "FrFX");
+    lfx.extend_from_slice(b"Objc");
+    push_unicode(&mut lfx, "");
+    push_key(&mut lfx, "FrFX");
+    lfx.extend_from_slice(&5u32.to_be_bytes());
+    push_bool(&mut lfx, "enab", true);
+    push_rgb_obj(&mut lfx, "Clr ", 255.0, 0.0, 0.0);
+    push_untf(&mut lfx, "Opct", b"#Prc", 100.0);
+    push_untf(&mut lfx, "Sz  ", b"#Pxl", 4.0);
+    push_enum(&mut lfx, "Styl", "FStl", "InsF");
+
+    // SoFi (Color Overlay)
+    push_key(&mut lfx, "SoFi");
+    lfx.extend_from_slice(b"Objc");
+    push_unicode(&mut lfx, "");
+    push_key(&mut lfx, "SoFi");
+    lfx.extend_from_slice(&3u32.to_be_bytes());
+    push_bool(&mut lfx, "enab", true);
+    push_rgb_obj(&mut lfx, "Clr ", 0.0, 128.0, 255.0);
+    push_untf(&mut lfx, "Opct", b"#Prc", 50.0);
+
+    // ebbl (unsupported -> conversion note)
+    push_key(&mut lfx, "ebbl");
+    lfx.extend_from_slice(b"Objc");
+    push_unicode(&mut lfx, "");
+    push_key(&mut lfx, "ebbl");
+    lfx.extend_from_slice(&1u32.to_be_bytes());
+    push_bool(&mut lfx, "enab", true);
+
+    let (fx_opt, notes) = parse_lfx2_block(&lfx);
+    let fx = fx_opt.expect("parsed lfx2");
+    assert_eq!(fx.drop_shadow.as_ref().unwrap().distance, 9.0);
+    assert_eq!(fx.drop_shadow.as_ref().unwrap().blur, 12.0);
+    assert_eq!(fx.outer_glow.as_ref().unwrap().size, 15.0);
+    assert_eq!(fx.stroke.as_ref().unwrap().position, "inside");
+    assert!((fx.color_overlay.as_ref().unwrap().opacity - 0.5).abs() < 1e-6);
+    assert!(notes.iter().any(|n| n.contains("Bevel & Emboss")));
+
+    // 2. Build TySh with UTF-16BE text + EngineData font/size/color/alignment
+    let mut tysh = Vec::new();
+    tysh.extend_from_slice(&1u16.to_be_bytes()); // TySh version
+    for v in [1.0f64, 0.0, 0.0, 1.0, 120.0, 240.0] {
+        tysh.extend_from_slice(&v.to_be_bytes());
+    }
+    tysh.extend_from_slice(&50u16.to_be_bytes()); // text version
+    tysh.extend_from_slice(&16u32.to_be_bytes()); // desc version
+    push_unicode(&mut tysh, "");
+    push_key(&mut tysh, "TxLr");
+    tysh.extend_from_slice(&2u32.to_be_bytes());
+    push_key(&mut tysh, "Txt ");
+    tysh.extend_from_slice(b"TEXT");
+    push_unicode(&mut tysh, "Привет\rМир");
+    let engine_data = b"<< /FontSet [ << /Name (Helvetica-Bold) >> ] /StyleSheetData << /FontSize 36.0 /Tracking 15 /FillColor << /Values [ 1.0 1.0 0.5 0.0 ] >> >> /ParagraphSheet << /Properties << /Justification 2 >> >> >>";
+    push_key(&mut tysh, "EngineData");
+    tysh.extend_from_slice(b"tdta");
+    tysh.extend_from_slice(&(engine_data.len() as u32).to_be_bytes());
+    tysh.extend_from_slice(engine_data);
+
+    let (text_opt, text_notes) = parse_tysh_block(&tysh);
+    let txt = text_opt.expect("parsed TySh");
+    assert_eq!(txt.text, "Привет\nМир");
+    assert_eq!(txt.font_name, "Helvetica-Bold");
+    assert_eq!(txt.font_size, 36.0);
+    assert_eq!(txt.color, "#FF8000");
+    assert_eq!(txt.alignment, "center");
+    assert!(!txt.warped);
+    assert!(text_notes.is_empty());
+
+    // 3. Build vmsk with 1 closed subpath and 2 fixed-point 8.24 knots
+    let mut vmsk = Vec::new();
+    vmsk.extend_from_slice(&3u32.to_be_bytes()); // version 3
+    vmsk.extend_from_slice(&0u32.to_be_bytes()); // flags
+    let mut rec_sub = [0u8; 26];
+    rec_sub[0..2].copy_from_slice(&0u16.to_be_bytes()); // closed subpath
+    rec_sub[2..4].copy_from_slice(&2u16.to_be_bytes()); // 2 knots
+    vmsk.extend_from_slice(&rec_sub);
+    let push_knot = |out: &mut Vec<u8>, x_norm: f64, y_norm: f64| {
+        let mut rec = [0u8; 26];
+        rec[0..2].copy_from_slice(&2u16.to_be_bytes());
+        let fx = (x_norm * 16_777_216.0).round() as i32;
+        let fy = (y_norm * 16_777_216.0).round() as i32;
+        for pair in [2usize, 10, 18] {
+            rec[pair..pair + 4].copy_from_slice(&fy.to_be_bytes());
+            rec[pair + 4..pair + 8].copy_from_slice(&fx.to_be_bytes());
+        }
+        out.extend_from_slice(&rec);
+    };
+    push_knot(&mut vmsk, 0.25, 0.5);
+    push_knot(&mut vmsk, 0.75, 0.5);
+    let vm = parse_vmsk_block(&vmsk, 400, 200).expect("parsed vmsk");
+    assert_eq!(vm.subpaths.len(), 1);
+    assert!(vm.subpaths[0].closed);
+    assert!((vm.subpaths[0].knots[0].anchor_x - 100.0).abs() < 0.01);
+    assert!((vm.subpaths[0].knots[0].anchor_y - 100.0).abs() < 0.01);
+    assert!((vm.subpaths[0].knots[1].anchor_x - 300.0).abs() < 0.01);
+
+    // 4. Build SoCo and GdFl fill layer blocks
+    let mut soco = Vec::new();
+    soco.extend_from_slice(&16u32.to_be_bytes());
+    push_unicode(&mut soco, "");
+    push_key(&mut soco, "null");
+    soco.extend_from_slice(&1u32.to_be_bytes());
+    push_rgb_obj(&mut soco, "Clr ", 0.0, 255.0, 128.0);
+    match parse_soco_block(&soco).expect("parsed SoCo") {
+        PsdFillLayer::SolidColor { hex, .. } => assert_eq!(hex, "#00FF80"),
+        other => panic!("expected SolidColor, got {other:?}"),
+    }
+
+    let mut gdfl = Vec::new();
+    gdfl.extend_from_slice(&16u32.to_be_bytes());
+    push_unicode(&mut gdfl, "");
+    push_key(&mut gdfl, "null");
+    gdfl.extend_from_slice(&2u32.to_be_bytes());
+    push_untf(&mut gdfl, "Angl", b"#Ang", 45.0);
+    push_enum(&mut gdfl, "Type", "GrdT", "Rdl ");
+    match parse_gdfl_block(&gdfl).expect("parsed GdFl") {
+        PsdFillLayer::Gradient { angle, style } => {
+            assert_eq!(angle, 45.0);
+            assert_eq!(style, "radial");
+        }
+        other => panic!("expected Gradient, got {other:?}"),
+    }
+}

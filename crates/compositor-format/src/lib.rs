@@ -7,6 +7,10 @@ pub mod heic;
 pub mod movie;
 pub mod pdf_import;
 pub mod psd;
+pub mod psd_descriptor;
+pub mod psd_effects;
+pub mod psd_text;
+pub mod psd_vector;
 pub mod raster;
 pub mod raw_import;
 

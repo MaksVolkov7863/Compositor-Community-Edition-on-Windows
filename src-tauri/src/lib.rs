@@ -2952,6 +2952,12 @@ fn psd_decode_layers_raw(file_path: String) -> Result<tauri::ipc::Response, Stri
                     "sectionDivider": l.meta.section_divider,
                     "parentGroupIndex": l.meta.parent_group_index,
                     "artboardRect": l.meta.artboard_rect,
+                    "fillOpacity": l.meta.fill_opacity,
+                    "effects": l.meta.effects,
+                    "text": l.meta.text,
+                    "vectorMask": l.meta.vector_mask,
+                    "fillLayer": l.meta.fill_layer,
+                    "conversionNotes": l.meta.conversion_notes,
                     "byteLen": byte_len
                 }));
             }

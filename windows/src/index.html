@@ -3973,8 +3973,22 @@
                             layer.x = l.x || 0;
                             layer.y = l.y || 0;
                             layer.opacity = l.opacity !== undefined ? l.opacity : 1.0;
+                            if (l.fillOpacity !== undefined && l.fillOpacity !== null) layer.fillOpacity = l.fillOpacity;
                             layer.visible = l.visible !== false;
                             layer.blendMode = l.blendMode || 'Normal';
+                            if (l.effects) layer.effects = { ...(layer.effects || {}), ...l.effects };
+                            if (l.text && !l.text.warped && l.text.text) {
+                                layer.liveText = {
+                                    text: l.text.text,
+                                    font: l.text.fontName || 'Segoe UI',
+                                    size: l.text.fontSize || 24,
+                                    color: l.text.color || '#000000',
+                                    align: l.text.alignment || 'left',
+                                    tracking: l.text.tracking || 0
+                                };
+                            }
+                            if (l.vectorMask) layer.vectorMask = l.vectorMask;
+                            if (l.fillLayer) layer.fillLayer = l.fillLayer;
                             if (l.rgba && l.rgba.length === w * h * 4) {
                                 const imgData = layer.ctx.createImageData(w, h);
                                 imgData.data.set(l.rgba);

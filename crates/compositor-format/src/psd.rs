@@ -1,4 +1,9 @@
 use crate::comp::FormatError;
+use crate::psd_effects::{parse_lfx2_block, PsdLayerEffects};
+use crate::psd_text::{parse_tysh_block, PsdTextLayer};
+use crate::psd_vector::{
+    parse_gdfl_block, parse_soco_block, parse_vmsk_block, PsdFillLayer, PsdVectorMask,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +57,18 @@ pub struct PsdLayer {
     pub parent_group_index: Option<usize>,
     #[serde(default)]
     pub is_group: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<PsdLayerEffects>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<PsdTextLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_mask: Option<PsdVectorMask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_layer: Option<PsdFillLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversion_notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -614,10 +631,17 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                         }
                     }
 
-                    // Additional layer info (adjustments, Unicode names, group dividers, artboards)
+                    // Additional layer info (adjustments, Unicode names, group dividers, artboards,
+                    // layer effects lfx2/lmfx, fill opacity iOpa, type TySh, vector vmsk/SoCo/GdFl)
                     let mut adjustment = None;
                     let mut artboard_rect = None;
                     let mut section_divider = None;
+                    let mut fill_opacity = None;
+                    let mut effects = None;
+                    let mut text = None;
+                    let mut vector_mask = None;
+                    let mut fill_layer = None;
+                    let mut conversion_notes: Vec<String> = Vec::new();
                     while offset + 12 <= extra_end {
                         let sig = &buf[offset..offset + 4];
                         if sig != b"8BIM" && sig != b"8B64" {
@@ -655,6 +679,30 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                             }
                         } else if adj_key == b"artb" || adj_key == b"artd" {
                             artboard_rect = parse_artboard_block(adj_data);
+                        } else if adj_key == b"iOpa" && !adj_data.is_empty() {
+                            fill_opacity = Some(f64::from(adj_data[0]) / 255.0);
+                        } else if adj_key == b"lfx2" || adj_key == b"lmfx" {
+                            let (fx, notes) = parse_lfx2_block(adj_data);
+                            if fx.is_some() {
+                                effects = fx;
+                            }
+                            conversion_notes.extend(notes);
+                        } else if adj_key == b"TySh" {
+                            let (parsed_text, notes) = parse_tysh_block(adj_data);
+                            if parsed_text.is_some() {
+                                text = parsed_text;
+                            }
+                            conversion_notes.extend(notes);
+                        } else if adj_key == b"vmsk" || adj_key == b"vsms" {
+                            if let Some(vm) = parse_vmsk_block(adj_data, width, height) {
+                                vector_mask = Some(vm);
+                            }
+                        } else if adj_key == b"SoCo" {
+                            fill_layer = parse_soco_block(adj_data);
+                        } else if adj_key == b"GdFl" {
+                            fill_layer = parse_gdfl_block(adj_data);
+                        } else if adj_key == b"PtFl" {
+                            conversion_notes.push("Pattern Fill layer rasterized".to_string());
                         }
                         offset += adj_len;
                         if !adj_len.is_multiple_of(2) && offset < extra_end {
@@ -685,6 +733,12 @@ pub fn read_psd(buf: &[u8]) -> Result<PsdDocument, FormatError> {
                         section_divider,
                         parent_group_index: None,
                         is_group,
+                        fill_opacity,
+                        effects,
+                        text,
+                        vector_mask,
+                        fill_layer,
+                        conversion_notes,
                     });
                 }
             }

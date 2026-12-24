@@ -130,7 +130,7 @@ const SUITE_MAPPINGS = {
     'PSBImportTests': { status: 'rust+js', js: 'windows/tests/psb-import.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSB Large Document parsing' },
     'PSDAdjustmentTests': { status: 'js', js: 'windows/tests/psd-adjustment.test.js', desc: 'PSD adjustment layer records' },
     'PSDArtboardTests': { status: 'rust+js', js: 'windows/tests/psd-artboards.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSD artb/lsct artboard parsing and multi-tab artboard import' },
-    'PSDEffectsTests': { status: 'partial', js: 'windows/tests/psd-roundtrip.test.js', desc: 'PSD layer metadata parsed; full PSD FX lfx2 block import partial' },
+    'PSDEffectsTests': { status: 'rust+js', js: 'windows/tests/psd-deep-import.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Full PSD lfx2/lmfx effects, iOpa fill opacity, TySh text, and vmsk/SoCo/GdFl vector import' },
     'PSDExportTests': { status: 'rust+js', js: 'windows/tests/p2-psd-export-16bit.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Multi-layer Adobe PSD v1 (8BPS) export with RLE, masks, Unicode names' },
     'PSDFixture': { status: 'helper', desc: 'PSD test fixture helper' },
     'PSDRoundTripTests': { status: 'rust+js', js: 'windows/tests/psd-roundtrip.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'PSD encode -> decode per-layer round-trip' },
