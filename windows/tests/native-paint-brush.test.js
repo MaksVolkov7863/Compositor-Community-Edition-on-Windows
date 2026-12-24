@@ -178,4 +178,23 @@ describe('P1.1 Native Rust Brush & Eraser Vertical Slice', () => {
             engine.isHeadless = true;
         }
     });
+
+    test('Pen, Pencil, Smudge, Shape, and Gradient render live overlay previews during pointerMove', () => {
+        const engine = CompositorEngine.createHeadless(32, 32);
+        let overlayCalls = 0;
+        const origRenderOverlay = engine.renderOverlay.bind(engine);
+        engine.renderOverlay = () => {
+            overlayCalls += 1;
+            origRenderOverlay();
+        };
+
+        for (const tool of ['pen', 'pencil', 'smudge', 'shape', 'gradient']) {
+            overlayCalls = 0;
+            engine.currentTool = tool;
+            engine.pointerDown(4, 4);
+            engine.pointerMove(16, 16);
+            assert.ok(overlayCalls >= 1, `${tool} must trigger live overlay preview during pointerMove`);
+            engine.pointerUp();
+        }
+    });
 });

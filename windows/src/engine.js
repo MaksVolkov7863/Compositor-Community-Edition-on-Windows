@@ -1227,40 +1227,124 @@ class CompositorEngine {
         if (this._nativeBrushStroke && this._nativeBrushStroke.points.length > 0) {
             overlayStrokes.push(this._nativeBrushStroke);
         }
+        if (this.isInteracting && this._activeStrokePoints && this._activeStrokePoints.length > 0) {
+            const activeLayer = this.getActiveLayer();
+            if (activeLayer && (this.currentTool === 'pen' || this.currentTool === 'pencil' || this.currentTool === 'smudge')) {
+                const rgb = this.hexToRgb(this.foregroundColor || '#ffffff');
+                const toolCfg = this.toolSettings[this.currentTool] || {};
+                const size = toolCfg.size || (this.currentTool === 'pencil' ? 6 : (this.currentTool === 'pen' ? 8 : 24));
+                const opacity = this.currentTool === 'pencil'
+                    ? (toolCfg.opacity !== undefined ? toolCfg.opacity / 100 : 0.85)
+                    : (this.currentTool === 'smudge' ? 0.35 : 1.0);
+                const hardness = this.currentTool === 'pen'
+                    ? (toolCfg.hardness !== undefined ? toolCfg.hardness / 100 : 0.85)
+                    : (this.currentTool === 'smudge' ? 0.2 : 0.9);
+                overlayStrokes.push({
+                    kind: this.currentTool,
+                    originX: activeLayer.x || 0,
+                    originY: activeLayer.y || 0,
+                    color: [rgb.r | 0, rgb.g | 0, rgb.b | 0],
+                    radius: Math.max(0.5, size / 2),
+                    hardness,
+                    opacity,
+                    isEraser: false,
+                    points: this._activeStrokePoints.map(p => [p.x, p.y, p.pressure ?? 1.0])
+                });
+            }
+        }
         if (overlayStrokes.length > 0) {
             const ctx = this.overlayCtx;
             if (ctx && typeof ctx.save === 'function') {
                 for (const s of overlayStrokes) {
-                    if (!s || !s.points || s.points.length === 0) continue;
-                    ctx.save();
-                    ctx.lineCap = 'round';
-                    ctx.lineJoin = 'round';
-                    ctx.lineWidth = Math.max(1, s.radius * 2);
-                    ctx.globalAlpha = s.isEraser
-                        ? Math.max(0.25, Math.min(0.7, s.opacity))
-                        : Math.max(0.05, Math.min(1.0, s.opacity));
-                    ctx.strokeStyle = s.isEraser
-                        ? 'rgba(255, 255, 255, 0.5)'
-                        : `rgb(${s.color[0]}, ${s.color[1]}, ${s.color[2]})`;
-                    ctx.fillStyle = ctx.strokeStyle;
-                    const ox = s.originX;
-                    const oy = s.originY;
-                    if (s.points.length === 1) {
-                        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
-                            ctx.beginPath();
-                            ctx.arc(s.points[0][0] + ox, s.points[0][1] + oy, s.radius, 0, Math.PI * 2);
-                            ctx.fill();
-                        }
-                    } else if (typeof ctx.beginPath === 'function') {
-                        ctx.beginPath();
-                        ctx.moveTo(s.points[0][0] + ox, s.points[0][1] + oy);
-                        for (let i = 1; i < s.points.length; i++) {
-                            ctx.lineTo(s.points[i][0] + ox, s.points[i][1] + oy);
-                        }
-                        ctx.stroke();
-                    }
-                    ctx.restore();
+                    this._drawOverlayStroke(ctx, s);
                 }
+            }
+        }
+
+        // Live preview for Shape tool while dragging
+        if (this.isInteracting && this.currentTool === 'shape' && this.shapeStart && this.lastPointer) {
+            const ctx = this.overlayCtx;
+            if (ctx && typeof ctx.save === 'function') {
+                const x1 = this.shapeStart.x, y1 = this.shapeStart.y;
+                const x2 = this.lastPointer.x, y2 = this.lastPointer.y;
+                const x = Math.min(x1, x2), y = Math.min(y1, y2);
+                const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+                const shapeCfg = this.toolSettings.shape || { type: 'rect', radius: 12 };
+                ctx.save();
+                ctx.fillStyle = this.foregroundColor || '#ffffff';
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1;
+                ctx.globalAlpha = 0.85;
+                if (shapeCfg.type === 'line') {
+                    ctx.strokeStyle = this.foregroundColor || '#ffffff';
+                    ctx.lineWidth = Math.max(2, shapeCfg.strokeWidth || 2);
+                    if (typeof ctx.beginPath === 'function') {
+                        ctx.beginPath();
+                        ctx.moveTo(x1, y1);
+                        ctx.lineTo(x2, y2);
+                        if (typeof ctx.stroke === 'function') ctx.stroke();
+                    }
+                } else if (shapeCfg.type === 'ellipse') {
+                    if (typeof ctx.beginPath === 'function' && typeof ctx.ellipse === 'function') {
+                        ctx.beginPath();
+                        ctx.ellipse(x + w / 2, y + h / 2, Math.max(0.5, w / 2), Math.max(0.5, h / 2), 0, 0, Math.PI * 2);
+                        if (typeof ctx.fill === 'function') ctx.fill();
+                        if (typeof ctx.stroke === 'function') ctx.stroke();
+                    }
+                } else if (shapeCfg.type === 'rounded' && typeof ctx.roundRect === 'function') {
+                    const rad = Math.min(shapeCfg.radius || 12, w / 2, h / 2);
+                    ctx.beginPath();
+                    ctx.roundRect(x, y, w, h, Math.max(0, rad));
+                    if (typeof ctx.fill === 'function') ctx.fill();
+                    if (typeof ctx.stroke === 'function') ctx.stroke();
+                } else {
+                    if (typeof ctx.fillRect === 'function') ctx.fillRect(x, y, w, h);
+                    if (typeof ctx.strokeRect === 'function') ctx.strokeRect(x, y, w, h);
+                }
+                ctx.restore();
+            }
+        }
+
+        // Live preview guide for Gradient tool while dragging
+        if (this.isInteracting && this.currentTool === 'gradient' && this.gradientStart && this.lastPointer) {
+            const ctx = this.overlayCtx;
+            if (ctx && typeof ctx.save === 'function' && typeof ctx.beginPath === 'function' && typeof ctx.stroke === 'function') {
+                const x1 = this.gradientStart.x, y1 = this.gradientStart.y;
+                const x2 = this.lastPointer.x, y2 = this.lastPointer.y;
+                ctx.save();
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.stroke();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.stroke();
+                if (this.toolSettings.gradient && this.toolSettings.gradient.type === 'radial' && typeof ctx.arc === 'function') {
+                    const rad = Math.hypot(x2 - x1, y2 - y1);
+                    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 4]);
+                    ctx.beginPath();
+                    ctx.arc(x1, y1, rad, 0, Math.PI * 2);
+                    ctx.stroke();
+                    if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+                }
+                if (typeof ctx.arc === 'function' && typeof ctx.fill === 'function') {
+                    ctx.fillStyle = this.foregroundColor || '#ffffff';
+                    ctx.beginPath();
+                    ctx.arc(x1, y1, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.fillStyle = this.backgroundColor || '#000000';
+                    ctx.beginPath();
+                    ctx.arc(x2, y2, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
+                }
+                ctx.restore();
             }
         }
 
@@ -1327,6 +1411,89 @@ class CompositorEngine {
             opacity: Math.max(0, Math.min(1, (settings.opacity ?? 100) / 100)),
             points: [[docX - pos.x, docY - pos.y]]
         };
+    }
+
+    _drawOverlayStroke(ctx, s) {
+        if (!ctx || !s || !s.points || s.points.length === 0) return;
+        const ox = s.originX || 0;
+        const oy = s.originY || 0;
+        const r = Math.max(0.5, s.radius || 4);
+        const hardness = s.hardness !== undefined ? Math.max(0, Math.min(1, s.hardness)) : 0.8;
+        const opacity = s.isEraser
+            ? Math.max(0.25, Math.min(0.7, s.opacity ?? 1))
+            : Math.max(0.05, Math.min(1.0, s.opacity ?? 1));
+        const rgbStr = s.isEraser
+            ? '255, 255, 255'
+            : `${s.color[0]}, ${s.color[1]}, ${s.color[2]}`;
+
+        ctx.save();
+        // Match Rust `paint.rs` brush geometry exactly:
+        // outer = (hardness >= 0.95) ? r + 0.5 : r; edge = max(1, r * (1 - hardness));
+        // For soft brushes (hardness < 0.98) or variable-pressure Pen strokes, draw interpolated
+        // radial-gradient dabs so the live preview diameter & edge softness match the committed Rust stroke 1:1.
+        const useSoftDabs = !s.isEraser && (hardness < 0.98 || s.kind === 'pen') && typeof ctx.createRadialGradient === 'function';
+        if (useSoftDabs) {
+            const stampDab = (x, y, rad) => {
+                const outer = hardness >= 0.95 ? rad + 0.5 : rad;
+                const edge = Math.max(1, rad * (1 - hardness));
+                const inner = Math.max(0, outer - edge);
+                const grad = ctx.createRadialGradient(x, y, inner, x, y, outer);
+                grad.addColorStop(0, `rgba(${rgbStr}, ${opacity.toFixed(3)})`);
+                grad.addColorStop(1, `rgba(${rgbStr}, 0)`);
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(x, y, outer, 0, Math.PI * 2);
+                ctx.fill();
+            };
+            const first = s.points[0];
+            const firstR = s.kind === 'pen' ? Math.max(0.5, r * (first[2] ?? 1)) : r;
+            stampDab(first[0] + ox, first[1] + oy, firstR);
+            const spacing = Math.max(1, r * 0.4);
+            let prevX = first[0], prevY = first[1], prevP = first[2] ?? 1;
+            let carry = 0;
+            for (let i = 1; i < s.points.length; i++) {
+                const pt = s.points[i];
+                const dx = pt[0] - prevX;
+                const dy = pt[1] - prevY;
+                const dist = Math.hypot(dx, dy);
+                if (dist <= 1e-4) continue;
+                const curP = pt[2] ?? 1;
+                let d = spacing - carry;
+                while (d <= dist) {
+                    const t = d / dist;
+                    const p = prevP + (curP - prevP) * t;
+                    const dabR = s.kind === 'pen' ? Math.max(0.5, r * p) : r;
+                    stampDab(prevX + dx * t + ox, prevY + dy * t + oy, dabR);
+                    d += spacing;
+                }
+                carry = dist - (d - spacing);
+                prevX = pt[0]; prevY = pt[1]; prevP = curP;
+            }
+            ctx.restore();
+            return;
+        }
+
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(1, (hardness >= 0.95 ? r + 0.5 : r) * 2);
+        ctx.globalAlpha = opacity;
+        ctx.strokeStyle = `rgb(${rgbStr})`;
+        ctx.fillStyle = ctx.strokeStyle;
+        if (s.points.length === 1) {
+            if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+                ctx.beginPath();
+                ctx.arc(s.points[0][0] + ox, s.points[0][1] + oy, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        } else if (typeof ctx.beginPath === 'function') {
+            ctx.beginPath();
+            ctx.moveTo(s.points[0][0] + ox, s.points[0][1] + oy);
+            for (let i = 1; i < s.points.length; i++) {
+                ctx.lineTo(s.points[i][0] + ox, s.points[i][1] + oy);
+            }
+            ctx.stroke();
+        }
+        ctx.restore();
     }
 
     _removePendingBrushStroke(stroke) {
@@ -1454,6 +1621,7 @@ class CompositorEngine {
             case 'smudge':
                 if (activeLayer) {
                     this._activeStrokePoints = [{ x: docX - activeLayer.x, y: docY - activeLayer.y, pressure: 1.0 }];
+                    this.renderOverlay();
                 }
                 break;
 
@@ -1665,8 +1833,15 @@ class CompositorEngine {
                     // Simulate smooth velocity-based pressure for mouse input
                     const pressure = Math.max(0.35, Math.min(1.0, 1.0 - dist / 80));
                     this._activeStrokePoints.push({ x: lx, y: ly, pressure });
+                    this.renderOverlay();
                 }
                 break;
+
+            case 'shape':
+            case 'gradient':
+                this.lastPointer = { x: docX, y: docY };
+                this.renderOverlay();
+                return;
 
             case 'clone':
                 if (this.samplePoint && activeLayer) {
@@ -1766,36 +1941,45 @@ class CompositorEngine {
             case 'pen':
                 if (this._activeStrokePoints && this._activeStrokePoints.length > 0) {
                     const s = this.toolSettings.pen || { size: 8, hardness: 85, taperStart: 20, taperEnd: 20 };
-                    this.applyPenStroke(this._activeStrokePoints, {
+                    const pts = this._activeStrokePoints;
+                    this._activeStrokePoints = null;
+                    this.applyPenStroke(pts, {
                         radius: Math.max(0.5, s.size / 2),
                         hardness: (s.hardness !== undefined ? s.hardness : 85) / 100,
                         taperStart: (s.taperStart !== undefined ? s.taperStart : 20) / 100,
                         taperEnd: (s.taperEnd !== undefined ? s.taperEnd : 20) / 100
                     });
-                    this._activeStrokePoints = null;
+                    this.renderOverlay();
                 }
                 break;
 
             case 'pencil':
                 if (this._activeStrokePoints && this._activeStrokePoints.length > 0) {
                     const s = this.toolSettings.pencil || { size: 6, grain: 65, opacity: 85 };
-                    this.applyPencilStroke(this._activeStrokePoints, {
+                    const pts = this._activeStrokePoints;
+                    this._activeStrokePoints = null;
+                    this.applyPencilStroke(pts, {
                         radius: Math.max(0.5, s.size / 2),
                         grain: (s.grain !== undefined ? s.grain : 65) / 100,
                         opacity: (s.opacity !== undefined ? s.opacity : 85) / 100
                     });
-                    this._activeStrokePoints = null;
+                    this.renderOverlay();
                 }
                 break;
 
             case 'smudge':
                 if (this._activeStrokePoints && this._activeStrokePoints.length >= 2) {
                     const s = this.toolSettings.smudge || { size: 24, strength: 60 };
-                    this.applySmudgeStroke(this._activeStrokePoints, {
+                    const pts = this._activeStrokePoints;
+                    this._activeStrokePoints = null;
+                    this.applySmudgeStroke(pts, {
                         radius: Math.max(1, s.size / 2),
                         strength: (s.strength !== undefined ? s.strength : 60) / 100
                     });
+                    this.renderOverlay();
+                } else {
                     this._activeStrokePoints = null;
+                    this.renderOverlay();
                 }
                 break;
 
@@ -4920,9 +5104,36 @@ class CompositorEngine {
         const taperEnd = options.taperEnd !== undefined ? options.taperEnd : 0.2;
         const hardness = options.hardness !== undefined ? options.hardness : 0.85;
         const mask = this._activeMaskForLayer(layer);
+        const pendingStroke = {
+            kind: 'pen',
+            originX: layer.x || 0,
+            originY: layer.y || 0,
+            color: [color[0], color[1], color[2]],
+            radius,
+            hardness,
+            opacity: color[3] / 255,
+            isEraser: false,
+            points: points.map(p => [p.x, p.y, p.pressure ?? 1.0])
+        };
+        if (this._rustBackend()) {
+            this._pendingNativeBrushStrokes = this._pendingNativeBrushStrokes || [];
+            this._pendingNativeBrushStrokes.push(pendingStroke);
+        }
         if (this._applyRustPixelOp(layer, 'Pen Stroke', (rust, px) =>
-            rust.applyPenStroke(px, layer.width, layer.height, points, color, radius, taperStart, taperEnd, hardness, mask)
+            rust.applyPenStroke(px, layer.width, layer.height, points, color, radius, taperStart, taperEnd, hardness, mask),
+            {
+                onApplied: () => {
+                    pendingStroke._committed = true;
+                    const snap = this.history[this.historyIndex];
+                    pendingStroke._targetRevision = snap ? snap.revision : undefined;
+                    if (!(this.nativeRaster && typeof this.nativeRaster.canPresent === 'function' && this.nativeRaster.canPresent(this))) {
+                        this._removePendingBrushStroke(pendingStroke);
+                    }
+                },
+                onCancelled: () => this._removePendingBrushStroke(pendingStroke)
+            }
         )) return true;
+        this._removePendingBrushStroke(pendingStroke);
         layer.ctx.save();
         layer.ctx.strokeStyle = `rgba(${color[0]},${color[1]},${color[2]},${color[3] / 255})`;
         layer.ctx.lineCap = 'round';
@@ -4946,9 +5157,36 @@ class CompositorEngine {
         const grain = options.grain !== undefined ? options.grain : 0.65;
         const opacity = options.opacity !== undefined ? options.opacity : 0.85;
         const mask = this._activeMaskForLayer(layer);
+        const pendingStroke = {
+            kind: 'pencil',
+            originX: layer.x || 0,
+            originY: layer.y || 0,
+            color: [color[0], color[1], color[2]],
+            radius,
+            hardness: 0.9,
+            opacity,
+            isEraser: false,
+            points: points.map(p => [p.x, p.y, p.pressure ?? 1.0])
+        };
+        if (this._rustBackend()) {
+            this._pendingNativeBrushStrokes = this._pendingNativeBrushStrokes || [];
+            this._pendingNativeBrushStrokes.push(pendingStroke);
+        }
         if (this._applyRustPixelOp(layer, 'Pencil Stroke', (rust, px) =>
-            rust.applyPencilStroke(px, layer.width, layer.height, points, color, radius, grain, opacity, mask)
+            rust.applyPencilStroke(px, layer.width, layer.height, points, color, radius, grain, opacity, mask),
+            {
+                onApplied: () => {
+                    pendingStroke._committed = true;
+                    const snap = this.history[this.historyIndex];
+                    pendingStroke._targetRevision = snap ? snap.revision : undefined;
+                    if (!(this.nativeRaster && typeof this.nativeRaster.canPresent === 'function' && this.nativeRaster.canPresent(this))) {
+                        this._removePendingBrushStroke(pendingStroke);
+                    }
+                },
+                onCancelled: () => this._removePendingBrushStroke(pendingStroke)
+            }
         )) return true;
+        this._removePendingBrushStroke(pendingStroke);
         layer.ctx.save();
         layer.ctx.strokeStyle = `rgba(${color[0]},${color[1]},${color[2]},${(color[3] / 255) * opacity})`;
         layer.ctx.lineCap = 'round';
