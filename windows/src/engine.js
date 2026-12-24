@@ -1122,8 +1122,8 @@ class CompositorEngine {
     renderOverlay() {
         this.overlayCtx.clearRect(0, 0, this.width, this.height);
 
-        // Marching ants for selection
-        if (this.selection && this.selectionPath) {
+        // Marching ants for selection (and live Lasso contour while dragging)
+        if ((this.selection || (this.isInteracting && this.currentTool === 'lasso')) && this.selectionPath) {
             this.overlayCtx.save();
             this.overlayCtx.lineWidth = 1;
             this.overlayCtx.lineDashOffset = this.selectionOffset;
@@ -1375,9 +1375,11 @@ class CompositorEngine {
 
     startMarchingAntsLoop() {
         if (this.isHeadless || typeof window === 'undefined' || typeof process !== 'undefined') return;
-        const loop = () => {
-            if (this.selection) {
-                this.selectionOffset = (this.selectionOffset + 0.5) % 8;
+        let lastTick = 0;
+        const loop = (now) => {
+            if (this.selection && (now - lastTick >= 110)) {
+                lastTick = now;
+                this.selectionOffset = (this.selectionOffset + 1) % 8;
                 this.renderOverlay();
             }
             if (typeof requestAnimationFrame === 'function') {
@@ -1427,13 +1429,26 @@ class CompositorEngine {
             : `${s.color[0]}, ${s.color[1]}, ${s.color[2]}`;
 
         ctx.save();
-        // Match Rust `paint.rs` brush geometry exactly:
-        // outer = (hardness >= 0.95) ? r + 0.5 : r; edge = max(1, r * (1 - hardness));
-        // For soft brushes (hardness < 0.98) or variable-pressure Pen strokes, draw interpolated
-        // radial-gradient dabs so the live preview diameter & edge softness match the committed Rust stroke 1:1.
-        const useSoftDabs = !s.isEraser && (hardness < 0.98 || s.kind === 'pen') && typeof ctx.createRadialGradient === 'function';
+        // Match Rust `paint.rs` & `brushes_warp.rs` geometry exactly:
+        // - Brush: outer = (hardness >= 0.95) ? r + 0.5 : r; edge = max(1, r * (1 - hardness))
+        // - Pen: variable radius r * pressure
+        // - Pencil: variable radius r * (0.5 + 0.5 * pressure) + parabolic falloff (1 - (d/rad)^2)
+        const useSoftDabs = !s.isEraser && (hardness < 0.98 || s.kind === 'pen' || s.kind === 'pencil') && typeof ctx.createRadialGradient === 'function';
         if (useSoftDabs) {
-            const stampDab = (x, y, rad) => {
+            const stampDab = (x, y, rad, p) => {
+                if (s.kind === 'pencil') {
+                    const outer = Math.max(0.5, rad);
+                    const effOp = opacity * Math.max(0.15, Math.min(1.0, p));
+                    const grad = ctx.createRadialGradient(x, y, 0, x, y, outer);
+                    grad.addColorStop(0, `rgba(${rgbStr}, ${effOp.toFixed(3)})`);
+                    grad.addColorStop(0.5, `rgba(${rgbStr}, ${(effOp * 0.72).toFixed(3)})`);
+                    grad.addColorStop(1, `rgba(${rgbStr}, 0)`);
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    ctx.arc(x, y, outer, 0, Math.PI * 2);
+                    ctx.fill();
+                    return;
+                }
                 const outer = hardness >= 0.95 ? rad + 0.5 : rad;
                 const edge = Math.max(1, rad * (1 - hardness));
                 const inner = Math.max(0, outer - edge);
@@ -1445,11 +1460,16 @@ class CompositorEngine {
                 ctx.arc(x, y, outer, 0, Math.PI * 2);
                 ctx.fill();
             };
+            const radiusForPoint = (p) => {
+                if (s.kind === 'pen') return Math.max(0.5, r * p);
+                if (s.kind === 'pencil') return Math.max(0.5, r * (0.5 + 0.5 * p));
+                return r;
+            };
             const first = s.points[0];
-            const firstR = s.kind === 'pen' ? Math.max(0.5, r * (first[2] ?? 1)) : r;
-            stampDab(first[0] + ox, first[1] + oy, firstR);
+            const firstP = first[2] ?? 1;
+            stampDab(first[0] + ox, first[1] + oy, radiusForPoint(firstP), firstP);
             const spacing = Math.max(1, r * 0.4);
-            let prevX = first[0], prevY = first[1], prevP = first[2] ?? 1;
+            let prevX = first[0], prevY = first[1], prevP = firstP;
             let carry = 0;
             for (let i = 1; i < s.points.length; i++) {
                 const pt = s.points[i];
@@ -1462,8 +1482,7 @@ class CompositorEngine {
                 while (d <= dist) {
                     const t = d / dist;
                     const p = prevP + (curP - prevP) * t;
-                    const dabR = s.kind === 'pen' ? Math.max(0.5, r * p) : r;
-                    stampDab(prevX + dx * t + ox, prevY + dy * t + oy, dabR);
+                    stampDab(prevX + dx * t + ox, prevY + dy * t + oy, radiusForPoint(p), p);
                     d += spacing;
                 }
                 carry = dist - (d - spacing);
@@ -2270,6 +2289,7 @@ class CompositorEngine {
             path.lineTo(this.lassoPoints[i].x, this.lassoPoints[i].y);
         }
         this.selectionPath = path;
+        this.renderOverlay();
     }
 
     finalizeLassoSelection() {
@@ -2521,20 +2541,61 @@ class CompositorEngine {
 
     createPathFromMask(mask, w, h) {
         const path = new Path2D();
-        // Trace horizontal runs
-        for (let y = 0; y < h; y += 2) {
-            let inRun = false;
-            let startX = 0;
-            for (let x = 0; x < w; x += 2) {
-                if (mask[y * w + x] >= 128) {
-                    if (!inRun) { inRun = true; startX = x; }
-                } else if (inRun) {
-                    inRun = false;
-                    path.rect(startX, y, x - startX, 2);
+        const isSel = (x, y) => x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] >= 128;
+
+        // Emit ONLY true boundary edges (merged horizontal & vertical segments) — NEVER interior fill rects!
+        // Top & bottom horizontal boundary runs
+        for (let y = 0; y < h; y++) {
+            let topStart = -1;
+            let botStart = -1;
+            for (let x = 0; x <= w; x++) {
+                const cur = x < w && isSel(x, y);
+                const topEdge = cur && !isSel(x, y - 1);
+                if (topEdge) {
+                    if (topStart === -1) topStart = x;
+                } else if (topStart !== -1) {
+                    path.moveTo(topStart, y);
+                    path.lineTo(x, y);
+                    topStart = -1;
+                }
+
+                const botEdge = cur && !isSel(x, y + 1);
+                if (botEdge) {
+                    if (botStart === -1) botStart = x;
+                } else if (botStart !== -1) {
+                    path.moveTo(botStart, y + 1);
+                    path.lineTo(x, y + 1);
+                    botStart = -1;
                 }
             }
-            if (inRun) path.rect(startX, y, w - startX, 2);
         }
+
+        // Left & right vertical boundary runs
+        for (let x = 0; x < w; x++) {
+            let leftStart = -1;
+            let rightStart = -1;
+            for (let y = 0; y <= h; y++) {
+                const cur = y < h && isSel(x, y);
+                const leftEdge = cur && !isSel(x - 1, y);
+                if (leftEdge) {
+                    if (leftStart === -1) leftStart = y;
+                } else if (leftStart !== -1) {
+                    path.moveTo(x, leftStart);
+                    path.lineTo(x, y);
+                    leftStart = -1;
+                }
+
+                const rightEdge = cur && !isSel(x + 1, y);
+                if (rightEdge) {
+                    if (rightStart === -1) rightStart = y;
+                } else if (rightStart !== -1) {
+                    path.moveTo(x + 1, rightStart);
+                    path.lineTo(x + 1, y);
+                    rightStart = -1;
+                }
+            }
+        }
+
         this.selectionPath = path;
     }
 
