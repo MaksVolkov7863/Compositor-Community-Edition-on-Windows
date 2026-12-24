@@ -5,12 +5,13 @@ use base64::Engine;
 use compositor_core::{BlendMode, Point};
 use compositor_format::{
     apply_soft_proof_rgba, decode_gif_frames, decode_image_file, decode_pdf_pages,
-    decode_psd_layers, decode_raw_file, encode_gif_frames, encode_jpeg_cmyk, encode_pdf_cmyk,
-    encode_psd_layers, encode_tiff, encode_tiff_cmyk, encode_webp, export_movie_processed,
-    extract_movie_frame, list_cmyk_profiles, probe_movie, probe_raw_file, read_psd,
-    resolve_cmyk_profile_bytes, CmykProfileInfo, CompDocument, CompManifest, CompPackage, GifFrame,
-    MovieCropRect, MovieExportOptions, PsdExportDocument, PsdExportLayer, RawDevelopSettings,
-    RawPrepareQueue, RawProbeInfo, DEFAULT_PDF_IMPORT_DPI,
+    decode_psd_layers, decode_raw_file, encode_gif_frames, encode_jpeg, encode_jpeg_cmyk,
+    encode_pdf_cmyk, encode_png, encode_png16, encode_psd_layers, encode_tiff, encode_tiff16,
+    encode_tiff_cmyk, encode_webp, export_movie_processed, extract_movie_frame, list_cmyk_profiles,
+    probe_movie, probe_raw_file, read_psd, resolve_cmyk_profile_bytes, CmykProfileInfo,
+    CompDocument, CompManifest, CompPackage, GifFrame, MovieCropRect, MovieExportOptions,
+    PsdExportDocument, PsdExportLayer, RawDevelopSettings, RawPrepareQueue, RawProbeInfo,
+    DEFAULT_PDF_IMPORT_DPI,
 };
 use compositor_render::{
     apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
@@ -2610,30 +2611,70 @@ struct RawImageExportHeader {
     format: String,
     width: u32,
     height: u32,
+    #[serde(default)]
+    quality: Option<u8>,
+    #[serde(default)]
+    bit_depth: Option<u8>,
     default_path: Option<String>,
+}
+
+#[tauri::command]
+fn check_paths_exist(paths: Vec<String>) -> Vec<bool> {
+    paths
+        .into_iter()
+        .map(|p| !p.trim().is_empty() && PathBuf::from(p).exists())
+        .collect()
 }
 
 #[tauri::command]
 fn image_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult, String> {
     let (hdr, rgba): (RawImageExportHeader, &[u8]) = unpack_binary_request(&request)?;
-    let is_webp = hdr.format.eq_ignore_ascii_case("webp");
-    let (title, default_name, filter_label, exts): (&str, String, &str, &[&str]) = if is_webp {
-        (
-            "Export WebP",
-            hdr.default_path
-                .unwrap_or_else(|| "Compositor_Export.webp".to_string()),
-            "WebP Image (*.webp)",
-            &["webp"],
-        )
-    } else {
-        (
-            "Export TIFF",
-            hdr.default_path
-                .unwrap_or_else(|| "Compositor_Export.tif".to_string()),
-            "TIFF Image (*.tif, *.tiff)",
-            &["tif", "tiff"],
-        )
-    };
+    let fmt = hdr.format.to_ascii_lowercase();
+    let (title, default_name, filter_label, exts): (&str, String, &str, &[&str]) =
+        match fmt.as_str() {
+            "png" => (
+                "Export PNG",
+                hdr.default_path
+                    .unwrap_or_else(|| "Compositor_Export.png".to_string()),
+                "PNG Image (*.png)",
+                &["png"],
+            ),
+            "png16" => (
+                "Export 16-bit PNG",
+                hdr.default_path
+                    .unwrap_or_else(|| "Compositor_Export_16bit.png".to_string()),
+                "16-bit PNG Image (*.png)",
+                &["png"],
+            ),
+            "jpeg" | "jpg" => (
+                "Export JPEG",
+                hdr.default_path
+                    .unwrap_or_else(|| "Compositor_Export.jpg".to_string()),
+                "JPEG Image (*.jpg, *.jpeg)",
+                &["jpg", "jpeg"],
+            ),
+            "webp" => (
+                "Export WebP",
+                hdr.default_path
+                    .unwrap_or_else(|| "Compositor_Export.webp".to_string()),
+                "WebP Image (*.webp)",
+                &["webp"],
+            ),
+            "tiff16" => (
+                "Export 16-bit TIFF",
+                hdr.default_path
+                    .unwrap_or_else(|| "Compositor_Export_16bit.tif".to_string()),
+                "16-bit TIFF Image (*.tif, *.tiff)",
+                &["tif", "tiff"],
+            ),
+            _ => (
+                "Export TIFF",
+                hdr.default_path
+                    .unwrap_or_else(|| "Compositor_Export.tif".to_string()),
+                "TIFF Image (*.tif, *.tiff)",
+                &["tif", "tiff"],
+            ),
+        };
     let Some(target_path) = rfd::FileDialog::new()
         .set_title(title)
         .set_file_name(&default_name)
@@ -2647,10 +2688,48 @@ fn image_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult
             error: None,
         });
     };
-    let encoded = if is_webp {
-        encode_webp(rgba, hdr.width, hdr.height)
-    } else {
-        encode_tiff(rgba, hdr.width, hdr.height)
+    let promote_rgba16 = || -> Vec<u16> {
+        let expected16 = (hdr.width as usize)
+            .saturating_mul(hdr.height as usize)
+            .saturating_mul(8);
+        if hdr.bit_depth == Some(16) && rgba.len() == expected16 {
+            let (chunks, _) = rgba.as_chunks::<2>();
+            chunks.iter().map(|c| u16::from_le_bytes(*c)).collect()
+        } else {
+            rgba.iter().map(|&v| u16::from(v) * 257).collect()
+        }
+    };
+    let encoded = match fmt.as_str() {
+        "png" => encode_png(rgba, hdr.width, hdr.height),
+        "png16" => encode_png16(&promote_rgba16(), hdr.width, hdr.height),
+        "jpeg" | "jpg" => {
+            // Composite over white background for opaque JPEG
+            let mut rgb_on_white = rgba.to_vec();
+            let (pxs, _) = rgb_on_white.as_chunks_mut::<4>();
+            for px in pxs {
+                let a = f32::from(px[3]) / 255.0;
+                let inv = 1.0 - a;
+                px[0] = (f32::from(px[0]) * a + 255.0 * inv)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[1] = (f32::from(px[1]) * a + 255.0 * inv)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[2] = (f32::from(px[2]) * a + 255.0 * inv)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[3] = 255;
+            }
+            encode_jpeg(
+                &rgb_on_white,
+                hdr.width,
+                hdr.height,
+                hdr.quality.unwrap_or(92),
+            )
+        }
+        "webp" => encode_webp(rgba, hdr.width, hdr.height),
+        "tiff16" => encode_tiff16(&promote_rgba16(), hdr.width, hdr.height),
+        _ => encode_tiff(rgba, hdr.width, hdr.height),
     };
     match encoded {
         Ok(bytes) => match std::fs::write(&target_path, bytes) {
@@ -3414,6 +3493,7 @@ pub fn run() {
             window_close,
             dialog_open_file,
             dialog_save_file,
+            check_paths_exist,
             fs_read_file,
             image_decode,
             image_decode_raw,

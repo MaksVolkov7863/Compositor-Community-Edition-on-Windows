@@ -104,7 +104,7 @@ const SUITE_MAPPINGS = {
     'LargeHistoryTests': { status: 'rust+js', js: 'windows/tests/native-raster.test.js', rust: 'crates/compositor-render/tests/raster.rs', desc: 'Spilled tile history & LRU budget eviction' },
     'LayerAlignTests': { status: 'js', js: 'windows/tests/p1-layers-groups-rotate.test.js', desc: 'Align left/center/right/top/middle/bottom and distribute H/V' },
     'LayerAppearanceTests': { status: 'js', js: 'windows/tests/inner-glow-effects.test.js', desc: 'Layer FX styling pipeline' },
-    'LayerDistancesTests': { status: 'partial', js: 'windows/tests/guides-snapping.test.js', desc: 'Smart guides exist; Alt-hover distance measurement overlay pending' },
+    'LayerDistancesTests': { status: 'js', js: 'windows/tests/ui-overlays-inspectors.test.js', desc: 'Alt-hover distance measurement overlay between active layer, hovered layer, and canvas bounds' },
     'LayerEffectsSurviveTests': { status: 'js', js: 'windows/tests/layer-effects-survive.test.js', desc: 'Layer FX persistence across duplication and masks' },
     'LayerExportTests': { status: 'rust+js', js: 'windows/tests/export-formats.test.js', rust: 'crates/compositor-format/tests/format_tests.rs', desc: 'Layer and composite export pipelines' },
     'LayerMaskTests': { status: 'rust+js', js: 'windows/tests/masks-clipping.test.js', rust: 'crates/compositor-render/tests/raster.rs', desc: 'Raster masks, linked/detached placement, enable toggle' },

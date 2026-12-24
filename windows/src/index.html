@@ -20,12 +20,16 @@
                     <div class="dropdown-menu">
                         <div class="dropdown-item" onclick="triggerAction('new-canvas')">New Canvas…<span class="shortcut">Ctrl+N</span></div>
                         <div class="dropdown-item" onclick="triggerAction('open-file')">Open…<span class="shortcut">Ctrl+O</span></div>
+                        <div class="dropdown-item dropdown-submenu">Open Recent<span class="shortcut">▸</span>
+                            <div class="submenu-panel" id="recentProjectsMenu"></div>
+                        </div>
                         <div class="dropdown-item" onclick="triggerAction('import-image')">Import Image…</div>
                         <div class="dropdown-item" onclick="triggerAction('import-movie')">Import Movie…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('save-project')">Save<span class="shortcut">Ctrl+S</span></div>
                         <div class="dropdown-item" onclick="triggerAction('save-as-project')">Save As…<span class="shortcut">Ctrl+Shift+S</span></div>
                         <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" onclick="triggerAction('export-as')">Export As…<span class="shortcut">Ctrl+Alt+Shift+E</span></div>
                         <div class="dropdown-item" onclick="triggerAction('export-png')">Export PNG…<span class="shortcut">Ctrl+Shift+E</span></div>
                         <div class="dropdown-item" onclick="triggerAction('export-jpeg')">Export JPEG…<span class="shortcut">Ctrl+Alt+Shift+S</span></div>
                         <div class="dropdown-item" onclick="triggerAction('export-webp')">Export WebP…</div>
@@ -330,6 +334,19 @@
                     <div class="opacity-box">
                         <span class="option-label">Op:</span>
                         <input type="number" id="layerOpacityInput" class="option-input" min="0" max="100" value="100" style="width:46px" onchange="updateActiveLayerOpacity(this.value)">
+                    </div>
+                </div>
+
+                <div class="transform-inspector" id="transformInspector">
+                    <div class="ti-field"><span class="ti-label" data-scrub-target="tiX">X</span><input type="number" id="tiX" class="option-input" value="0" onchange="applyTransformInspectorPatch({ x: this.value })"></div>
+                    <div class="ti-field"><span class="ti-label" data-scrub-target="tiY">Y</span><input type="number" id="tiY" class="option-input" value="0" onchange="applyTransformInspectorPatch({ y: this.value })"></div>
+                    <div class="ti-field"><span class="ti-label" data-scrub-target="tiW">W</span><input type="number" id="tiW" class="option-input" min="1" value="1200" onchange="applyTransformInspectorPatch({ width: this.value })"></div>
+                    <div class="ti-field"><span class="ti-label" data-scrub-target="tiH">H</span><input type="number" id="tiH" class="option-input" min="1" value="800" onchange="applyTransformInspectorPatch({ height: this.value })"></div>
+                    <div class="ti-field"><span class="ti-label" data-scrub-target="tiRot">°</span><input type="number" id="tiRot" class="option-input" step="0.5" value="0" onchange="applyTransformInspectorPatch({ rotation: this.value })"></div>
+                    <div class="ti-field" style="justify-content:flex-end; gap:4px;">
+                        <label title="Lock aspect ratio" style="display:flex; align-items:center; gap:2px; cursor:pointer; color:var(--text-muted);"><input type="checkbox" id="tiLockAspect" checked>🔗</label>
+                        <button class="panel-icon-btn" style="width:22px; height:22px; font-size:11px;" title="Flip Horizontal" onclick="toggleTransformInspectorFlip('flipX')">⇄</button>
+                        <button class="panel-icon-btn" style="width:22px; height:22px; font-size:11px;" title="Flip Vertical" onclick="toggleTransformInspectorFlip('flipY')">⇅</button>
                     </div>
                 </div>
 
@@ -1465,6 +1482,164 @@
     </div>
 
     <!-- Scripts -->
+    <!-- Camera RAW Develop Modal -->
+    <div class="modal-overlay" id="modalRawDevelop">
+        <div class="modal-dialog" style="width:820px; max-width:94vw; max-height:88vh; display:flex; flex-direction:column;">
+            <div class="modal-header">
+                <span id="rawDevTitle">Camera RAW Develop</span>
+                <button class="modal-close-btn" onclick="cancelRawDevelopModal()">×</button>
+            </div>
+            <div class="modal-content" style="display:flex; gap:14px; overflow:hidden; flex:1;">
+                <div style="flex:1; min-width:300px; background:#111; border:1px solid var(--border-color); border-radius:4px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:8px; overflow:hidden;">
+                    <canvas id="rawDevPreviewCanvas" style="max-width:100%; max-height:460px; object-fit:contain;"></canvas>
+                    <div id="rawDevStatus" style="margin-top:6px; font-size:11px; color:var(--text-muted);">Loading RAW preview…</div>
+                </div>
+                <div style="width:270px; display:flex; flex-direction:column; gap:8px; overflow-y:auto;">
+                    <div class="form-row">
+                        <span class="form-label">Exposure:</span>
+                        <input type="range" id="rawDevExposure" class="option-slider" min="-5" max="5" step="0.05" value="0" style="flex:1" oninput="onRawDevSlider('exposure', this.value, 'rawDevExposureVal')">
+                        <input type="number" id="rawDevExposureVal" class="option-input" min="-5" max="5" step="0.05" value="0" style="width:52px" onchange="onRawDevSlider('exposure', this.value, 'rawDevExposure')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Temp (K):</span>
+                        <input type="range" id="rawDevTemp" class="option-slider" min="2000" max="15000" step="50" value="5000" style="flex:1" oninput="onRawDevSlider('temperature', this.value, 'rawDevTempVal')">
+                        <input type="number" id="rawDevTempVal" class="option-input" min="2000" max="15000" step="50" value="5000" style="width:58px" onchange="onRawDevSlider('temperature', this.value, 'rawDevTemp')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Tint:</span>
+                        <input type="range" id="rawDevTint" class="option-slider" min="-150" max="150" step="1" value="0" style="flex:1" oninput="onRawDevSlider('tint', this.value, 'rawDevTintVal')">
+                        <input type="number" id="rawDevTintVal" class="option-input" min="-150" max="150" step="1" value="0" style="width:52px" onchange="onRawDevSlider('tint', this.value, 'rawDevTint')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Highlights:</span>
+                        <input type="range" id="rawDevHighlights" class="option-slider" min="-1" max="1" step="0.02" value="0" style="flex:1" oninput="onRawDevSlider('highlights', this.value, 'rawDevHighlightsVal')">
+                        <input type="number" id="rawDevHighlightsVal" class="option-input" min="-1" max="1" step="0.02" value="0" style="width:52px" onchange="onRawDevSlider('highlights', this.value, 'rawDevHighlights')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Shadows:</span>
+                        <input type="range" id="rawDevShadows" class="option-slider" min="-1" max="1" step="0.02" value="0" style="flex:1" oninput="onRawDevSlider('shadows', this.value, 'rawDevShadowsVal')">
+                        <input type="number" id="rawDevShadowsVal" class="option-input" min="-1" max="1" step="0.02" value="0" style="width:52px" onchange="onRawDevSlider('shadows', this.value, 'rawDevShadows')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Boost:</span>
+                        <input type="range" id="rawDevBoost" class="option-slider" min="0" max="1" step="0.02" value="1" style="flex:1" oninput="onRawDevSlider('boost', this.value, 'rawDevBoostVal')">
+                        <input type="number" id="rawDevBoostVal" class="option-input" min="0" max="1" step="0.02" value="1" style="width:52px" onchange="onRawDevSlider('boost', this.value, 'rawDevBoost')">
+                    </div>
+                    <div style="display:flex; gap:6px; margin-top:6px;">
+                        <button class="btn btn-secondary" style="flex:1;" onclick="resetRawDevAsShot()">As Shot WB</button>
+                        <button class="btn btn-secondary" style="flex:1;" onclick="resetRawDevAll()">Reset All</button>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="cancelRawDevelopModal()">Cancel</button>
+                <button class="btn btn-primary" onclick="commitRawDevelopModal()">Open 16-bit Layer</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Unified Export As Modal -->
+    <div class="modal-overlay" id="modalExportAs">
+        <div class="modal-dialog" style="width:680px; max-width:94vw;">
+            <div class="modal-header">
+                <span>Export As</span>
+                <button class="modal-close-btn" onclick="closeModal('modalExportAs')">×</button>
+            </div>
+            <div class="modal-content" style="display:flex; gap:14px;">
+                <div style="width:240px; background:#141418; border:1px solid var(--border-color); border-radius:4px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:8px;">
+                    <canvas id="exportAsPreviewCanvas" style="max-width:220px; max-height:220px; object-fit:contain;"></canvas>
+                    <div id="exportAsMeta" style="margin-top:8px; font-size:11px; color:var(--text-muted); text-align:center;">—</div>
+                </div>
+                <div style="flex:1; display:flex; flex-direction:column; gap:8px;">
+                    <div class="form-row">
+                        <span class="form-label">Format:</span>
+                        <select id="exportAsFormat" class="form-control" onchange="onExportAsFormatChange(this.value)"></select>
+                    </div>
+                    <div class="form-row" id="exportAsColorSpaceRow">
+                        <span class="form-label">Color Space:</span>
+                        <select id="exportAsColorSpace" class="form-control" onchange="onExportAsColorSpaceChange(this.value)">
+                            <option value="rgb">RGB (sRGB)</option>
+                            <option value="cmyk">CMYK (ICC Profile)</option>
+                        </select>
+                    </div>
+                    <div class="form-row" id="exportAsProfileRow" style="display:none;">
+                        <span class="form-label">ICC Profile:</span>
+                        <select id="exportAsProfile" class="form-control" onchange="onExportAsProfileChange(this.value)"></select>
+                    </div>
+                    <div class="form-row" id="exportAsQualityRow" style="display:none;">
+                        <span class="form-label">Quality:</span>
+                        <input type="range" id="exportAsQuality" class="option-slider" min="1" max="100" value="92" style="flex:1" oninput="onExportAsQualityChange(this.value)">
+                        <span id="exportAsQualityVal" style="width:36px; text-align:right; font-size:12px;">92%</span>
+                    </div>
+                    <div class="form-row" id="exportAsScaleRow">
+                        <span class="form-label">Scale:</span>
+                        <div style="display:flex; gap:4px;">
+                            <button class="btn btn-secondary" style="padding:2px 8px;" onclick="onExportAsScalePreset(0.5)">0.5×</button>
+                            <button class="btn btn-secondary" style="padding:2px 8px;" onclick="onExportAsScalePreset(1)">1×</button>
+                            <button class="btn btn-secondary" style="padding:2px 8px;" onclick="onExportAsScalePreset(2)">2×</button>
+                        </div>
+                    </div>
+                    <div class="form-row" id="exportAsDimsRow">
+                        <span class="form-label">Size (px):</span>
+                        <input type="number" id="exportAsWidth" class="option-input" min="1" max="32768" style="width:76px" onchange="onExportAsDimChange('width', this.value)">
+                        <span>×</span>
+                        <input type="number" id="exportAsHeight" class="option-input" min="1" max="32768" style="width:76px" onchange="onExportAsDimChange('height', this.value)">
+                        <label style="font-size:11px; color:var(--text-muted); margin-left:4px;"><input type="checkbox" id="exportAsLockAspect" checked onchange="if(_exportAsState) _exportAsState.lockAspect=this.checked"> Lock</label>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalExportAs')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmExportAsModal()">Export…</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- CMYK Proof Profile Picker Modal -->
+    <div class="modal-overlay" id="modalCmykProfile">
+        <div class="modal-dialog" style="width:420px;">
+            <div class="modal-header">
+                <span>CMYK Proof Profile</span>
+                <button class="modal-close-btn" onclick="closeModal('modalCmykProfile')">×</button>
+            </div>
+            <div class="modal-content" style="display:flex; flex-direction:column; gap:10px;">
+                <div class="form-row">
+                    <span class="form-label">ICC Profile:</span>
+                    <select id="cmykProfileSelect" class="form-control"></select>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted);">
+                    Used for View → CMYK Soft Proof, Gamut Warning, and CMYK JPEG/TIFF/PDF export.
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeModal('modalCmykProfile')">Cancel</button>
+                <button class="btn btn-primary" onclick="confirmCmykProfileModal()">Select Profile</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- PSD Import Conversion Summary Modal -->
+    <div class="modal-overlay" id="modalPsdConversion">
+        <div class="modal-dialog" style="width:460px;">
+            <div class="modal-header">
+                <span>PSD Import Summary</span>
+                <button class="modal-close-btn" onclick="closeModal('modalPsdConversion')">×</button>
+            </div>
+            <div class="modal-content" id="psdConversionBody"></div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" onclick="closeModal('modalPsdConversion')">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Native Drag & Drop Overlay -->
+    <div class="file-drop-overlay" id="fileDropOverlay">
+        <div class="file-drop-card">
+            <h3>Drop files to open or import</h3>
+            <p>.comp, .psd, .psb, .pdf, Camera RAW, PNG, JPEG, WebP, TIFF, GIF, MP4</p>
+        </div>
+    </div>
+
     <script src="tauri-bridge.js"></script>
     <script src="engine/mock-canvas.js"></script>
     <script src="engine/blend-modes.js"></script>
@@ -1494,6 +1669,15 @@
     <script src="ui/document-tabs.js"></script>
     <script src="ui/font-menu-faces.js"></script>
     <script src="ui/cmyk-proofing.js"></script>
+    <script src="ui/raw-develop-modal.js"></script>
+    <script src="ui/export-as-modal.js"></script>
+    <script src="ui/recent-projects.js"></script>
+    <script src="ui/file-drop.js"></script>
+    <script src="ui/layer-distances.js"></script>
+    <script src="ui/sample-ring-overlay.js"></script>
+    <script src="ui/numeric-scrub.js"></script>
+    <script src="ui/transform-inspector.js"></script>
+    <script src="ui/psd-conversion-sheet.js"></script>
     <script src="importers/pdf-importer.js"></script>
     <script src="importers/raw-importer.js"></script>
     <script src="psd-reader.js"></script>
@@ -1959,6 +2143,29 @@
             if (!activeLayer) return;
             document.getElementById('blendModeSelect').value = activeLayer.blendMode;
             document.getElementById('layerOpacityInput').value = Math.round(activeLayer.opacity * 100);
+            if (typeof TransformInspector !== 'undefined') {
+                const tr = TransformInspector.readLayerTransform(activeLayer);
+                if (tr) {
+                    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+                    setVal('tiX', tr.x);
+                    setVal('tiY', tr.y);
+                    setVal('tiW', tr.width);
+                    setVal('tiH', tr.height);
+                    setVal('tiRot', tr.rotation);
+                }
+            }
+        }
+
+        function applyTransformInspectorPatch(patch) {
+            if (typeof TransformInspector === 'undefined') return;
+            const lockEl = document.getElementById('tiLockAspect');
+            TransformInspector.applyTransformEdit(engine, patch, { lockAspect: lockEl ? lockEl.checked : true });
+        }
+
+        function toggleTransformInspectorFlip(prop) {
+            const active = engine.getActiveLayer();
+            if (!active || typeof TransformInspector === 'undefined') return;
+            TransformInspector.applyTransformEdit(engine, { [prop]: !active[prop] });
         }
 
         function updateActiveLayerBlend(mode) {
@@ -3232,6 +3439,7 @@
                 case 'import-movie': handleImportMovie(); break;
                 case 'save-project': handleSaveProject(); break;
                 case 'save-as-project': handleSaveProject(true); break;
+                case 'export-as': openExportAsModal(); break;
                 case 'export-png': handleExportPNG(); break;
                 case 'export-jpeg': handleExportJPEG(); break;
                 case 'export-webp': handleExportWebP(); break;
@@ -3527,6 +3735,16 @@
                                 populatePsdDoc(psd.width, psd.height, psd.resolution, psd.layers, 'Open PSD');
                             });
                         }
+                        if (typeof PSDConversionSheet !== 'undefined') {
+                            const report = PSDConversionSheet.buildReport(psd, {
+                                fileName: baseName(filePath),
+                                artboardCount: artboardDocs ? artboardDocs.length : 0
+                            });
+                            if (PSDConversionSheet.hasActionableWarnings(report)) {
+                                PSDConversionSheet.renderIntoElement(document.getElementById('psdConversionBody'), report);
+                                openModal('modalPsdConversion');
+                            }
+                        }
                     } else {
                         const image = await decodeImageFile(filePath);
                         DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));
@@ -3548,9 +3766,106 @@
                     const image = await decodeImageFile(filePath);
                     DocumentTabs.open(baseName(filePath), null, () => documentFromImage(image));
                 }
+                if (_recentStore) {
+                    _recentStore.add(filePath, { name: baseName(filePath), width: engine.width, height: engine.height });
+                    refreshRecentProjectsMenu();
+                }
                 engine.notifyStatus(`Opened ${baseName(filePath)}`);
             } catch (err) {
                 engine.notifyStatus(`Couldn't open ${baseName(filePath)}: ${err.message}`);
+            }
+        }
+
+        let _rawDevSession = null;
+        let _rawDevTimer = null;
+
+        function syncRawDevControls(settings) {
+            const setPair = (sId, nId, v) => {
+                const s = document.getElementById(sId);
+                const n = document.getElementById(nId);
+                if (s) s.value = v;
+                if (n) n.value = v;
+            };
+            setPair('rawDevExposure', 'rawDevExposureVal', settings.exposure);
+            setPair('rawDevTemp', 'rawDevTempVal', settings.temperature);
+            setPair('rawDevTint', 'rawDevTintVal', settings.tint);
+            setPair('rawDevHighlights', 'rawDevHighlightsVal', settings.highlights);
+            setPair('rawDevShadows', 'rawDevShadowsVal', settings.shadows);
+            setPair('rawDevBoost', 'rawDevBoostVal', settings.boost);
+        }
+
+        function scheduleRawDevPreview() {
+            if (!_rawDevSession || !window.compositorRust) return;
+            clearTimeout(_rawDevTimer);
+            _rawDevTimer = setTimeout(() => {
+                if (!_rawDevSession || _rawDevSession.closed) return;
+                RawDevelopModal.renderPreview(
+                    _rawDevSession,
+                    window.compositorRust.developRaw,
+                    document.getElementById('rawDevPreviewCanvas'),
+                    document.getElementById('rawDevStatus')
+                ).catch(() => {});
+            }, 90);
+        }
+
+        function onRawDevSlider(key, val, mirrorId) {
+            if (!_rawDevSession) return;
+            const mirror = document.getElementById(mirrorId);
+            if (mirror) mirror.value = val;
+            RawDevelopModal.updateSetting(_rawDevSession, key, parseFloat(val));
+            scheduleRawDevPreview();
+        }
+
+        function resetRawDevAsShot() {
+            if (!_rawDevSession) return;
+            const s = RawDevelopModal.resetToAsShot(_rawDevSession);
+            if (s) syncRawDevControls(s);
+            scheduleRawDevPreview();
+        }
+
+        function resetRawDevAll() {
+            if (!_rawDevSession) return;
+            const s = RawDevelopModal.resetAll(_rawDevSession);
+            if (s) syncRawDevControls(s);
+            scheduleRawDevPreview();
+        }
+
+        async function cancelRawDevelopModal() {
+            clearTimeout(_rawDevTimer);
+            closeModal('modalRawDevelop');
+            if (_rawDevSession && window.compositorRust) {
+                await RawDevelopModal.cancelSession(_rawDevSession, window.compositorRust.releaseRaw);
+                _rawDevSession = null;
+                engine.notifyStatus('Camera RAW import canceled.');
+            }
+        }
+
+        async function commitRawDevelopModal() {
+            if (!_rawDevSession || !window.compositorRust) return;
+            clearTimeout(_rawDevTimer);
+            const session = _rawDevSession;
+            const statusEl = document.getElementById('rawDevStatus');
+            if (statusEl) statusEl.textContent = 'Developing full-resolution 16-bit RAW…';
+            try {
+                await RawDevelopModal.commitSession(session, window.compositorRust.developRaw, (decoded, s) => {
+                    if (s.intoExistingCanvas) {
+                        RawImporter.applyDevelopedRawToEngine(engine, decoded, { name: s.fileName, intoExistingCanvas: true });
+                    } else {
+                        DocumentTabs.open(s.fileName.replace(/\.[^.]+$/, ''), null, () => {
+                            RawImporter.applyDevelopedRawToEngine(engine, decoded, { name: s.fileName, intoExistingCanvas: false });
+                        });
+                    }
+                    if (_recentStore) {
+                        _recentStore.add(s.filePath, { name: s.fileName, width: decoded.width, height: decoded.height });
+                        refreshRecentProjectsMenu();
+                    }
+                    engine.notifyStatus(`Imported 16-bit RAW: ${s.fileName} (${decoded.width}×${decoded.height})`);
+                });
+                _rawDevSession = null;
+                closeModal('modalRawDevelop');
+            } catch (err) {
+                if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+                engine.notifyStatus(`Couldn't develop RAW: ${err.message}`);
             }
         }
 
@@ -3559,35 +3874,21 @@
             if (!rust || typeof rust.developRaw !== 'function') {
                 throw new Error('Camera RAW import requires native Rust backend');
             }
-            const settings = RawImporter.defaultSettings();
             const probe = await rust.probeRaw(filePath);
-            if (probe && probe.canPrepare && typeof rust.prepareRaw === 'function') {
-                rust.prepareRaw(filePath, settings).catch(() => {});
+            _rawDevSession = RawDevelopModal.createSession({
+                filePath,
+                fileName: baseName(filePath),
+                probe,
+                intoExistingCanvas
+            });
+            if (_rawDevSession.canPrepare && typeof rust.prepareRaw === 'function') {
+                rust.prepareRaw(filePath, _rawDevSession.settings).catch(() => {});
             }
-            const expInput = window.prompt(
-                `Camera RAW Develop (${probe?.cameraModel || baseName(filePath)}, ${probe?.width || '?'}×${probe?.height || '?'})\nExposure stops (-5 to +5, Cancel to abort):`,
-                '0'
-            );
-            if (expInput === null) {
-                if (typeof rust.releaseRaw === 'function') rust.releaseRaw(filePath).catch(() => {});
-                engine.notifyStatus('Camera RAW import canceled.');
-                return;
-            }
-            const parsedExp = parseFloat(expInput);
-            if (Number.isFinite(parsedExp)) settings.exposure = Math.max(-5, Math.min(5, parsedExp));
-            engine.notifyStatus(`Developing RAW (${baseName(filePath)})…`);
-            const decoded = await rust.developRaw(filePath, settings, { includeDeep16: true });
-            if (!decoded || !decoded.success) {
-                throw new Error(decoded?.error || 'Failed to develop Camera RAW file');
-            }
-            if (intoExistingCanvas) {
-                RawImporter.applyDevelopedRawToEngine(engine, decoded, { name: baseName(filePath), intoExistingCanvas: true });
-            } else {
-                DocumentTabs.open(baseName(filePath).replace(/\.[^.]+$/, ''), null, () => {
-                    RawImporter.applyDevelopedRawToEngine(engine, decoded, { name: baseName(filePath), intoExistingCanvas: false });
-                });
-            }
-            engine.notifyStatus(`Imported 16-bit RAW: ${baseName(filePath)} (${decoded.width}×${decoded.height})`);
+            const titleEl = document.getElementById('rawDevTitle');
+            if (titleEl) titleEl.textContent = `Camera RAW Develop — ${_rawDevSession.fileName}`;
+            syncRawDevControls(_rawDevSession.settings);
+            openModal('modalRawDevelop');
+            scheduleRawDevPreview();
         }
 
         async function handleOpenFile() {
@@ -3864,13 +4165,25 @@
 
         async function handleChooseCmykProfile() {
             await ensureCmykProfilesLoaded();
-            const names = _cmykProofState.profiles.map((p, i) => `${i + 1}. ${p.name}`).join('\n');
-            const picked = window.prompt(`Select CMYK ICC Profile by number or name:\n${names}`, _cmykProofState.profileName);
-            if (!picked) return;
-            const num = parseInt(picked.trim(), 10);
-            const target = (!Number.isNaN(num) && num >= 1 && num <= _cmykProofState.profiles.length)
-                ? _cmykProofState.profiles[num - 1].id
-                : picked.trim();
+            const sel = document.getElementById('cmykProfileSelect');
+            if (sel) {
+                sel.innerHTML = '';
+                for (const p of _cmykProofState.profiles) {
+                    const opt = document.createElement('option');
+                    opt.value = p.id;
+                    opt.textContent = p.name;
+                    if (p.id === _cmykProofState.profileId || p.name === _cmykProofState.profileName) opt.selected = true;
+                    sel.appendChild(opt);
+                }
+            }
+            openModal('modalCmykProfile');
+        }
+
+        async function confirmCmykProfileModal() {
+            const sel = document.getElementById('cmykProfileSelect');
+            const target = sel ? sel.value : null;
+            closeModal('modalCmykProfile');
+            if (!target) return;
             if (typeof CMYKProofing !== 'undefined') CMYKProofing.selectProfile(_cmykProofState, target);
             engine.proofProfile = _cmykProofState.profileName;
             if (_cmykProofState.proofColors || _cmykProofState.gamutWarning) {
@@ -3879,6 +4192,237 @@
             }
             engine.notifyStatus(`CMYK Proof Profile: ${_cmykProofState.profileName}`);
         }
+
+        let _exportAsState = null;
+
+        function refreshExportAsUI() {
+            if (!_exportAsState || typeof ExportAsModal === 'undefined') return;
+            const st = _exportAsState;
+            const spec = ExportAsModal.getFormatSpec(st.format);
+            const fmtSel = document.getElementById('exportAsFormat');
+            if (fmtSel) fmtSel.value = st.format;
+            const csRow = document.getElementById('exportAsColorSpaceRow');
+            const csSel = document.getElementById('exportAsColorSpace');
+            if (csRow) csRow.style.display = spec.supportsCmyk ? 'flex' : 'none';
+            if (csSel) {
+                csSel.value = st.colorSpace;
+                csSel.disabled = Boolean(spec.requiresCmyk);
+            }
+            const profRow = document.getElementById('exportAsProfileRow');
+            if (profRow) profRow.style.display = st.colorSpace === 'cmyk' ? 'flex' : 'none';
+            const qRow = document.getElementById('exportAsQualityRow');
+            if (qRow) qRow.style.display = spec.supportsQuality ? 'flex' : 'none';
+            const qVal = document.getElementById('exportAsQualityVal');
+            if (qVal) qVal.textContent = `${st.quality}%`;
+            const sRow = document.getElementById('exportAsScaleRow');
+            const dRow = document.getElementById('exportAsDimsRow');
+            if (sRow) sRow.style.display = spec.supportsScale ? 'flex' : 'none';
+            if (dRow) dRow.style.display = spec.supportsScale ? 'flex' : 'none';
+            const wEl = document.getElementById('exportAsWidth');
+            const hEl = document.getElementById('exportAsHeight');
+            if (wEl) wEl.value = st.width;
+            if (hEl) hEl.value = st.height;
+            const est = ExportAsModal.estimateFileSizeBytes(st, engine.layers.length);
+            const meta = document.getElementById('exportAsMeta');
+            if (meta) {
+                meta.textContent = `${ExportAsModal.defaultFileName(st)} · ${st.width}×${st.height} · ~${ExportAsModal.formatBytes(est)}`;
+            }
+        }
+
+        async function openExportAsModal(initialFormat = null) {
+            if (typeof ExportAsModal === 'undefined') return;
+            await ensureCmykProfilesLoaded();
+            const tab = DocumentTabs.active;
+            const base = tab ? tab.title.replace(/\.[^.]+$/, '') : 'Compositor_Export';
+            _exportAsState = ExportAsModal.createState({
+                baseName: base,
+                width: engine.width,
+                height: engine.height,
+                dpi: engine.resolution || 72,
+                format: initialFormat || (_cmykProofState.proofColors ? 'tiff' : 'png'),
+                colorSpace: _cmykProofState.proofColors ? 'cmyk' : 'rgb',
+                profileId: _cmykProofState.profileId,
+                profiles: _cmykProofState.profiles
+            });
+            const fmtSel = document.getElementById('exportAsFormat');
+            if (fmtSel && fmtSel.options.length === 0) {
+                for (const f of ExportAsModal.FORMATS) {
+                    const opt = document.createElement('option');
+                    opt.value = f.id;
+                    opt.textContent = f.label;
+                    fmtSel.appendChild(opt);
+                }
+            }
+            const profSel = document.getElementById('exportAsProfile');
+            if (profSel) {
+                profSel.innerHTML = '';
+                for (const p of _exportAsState.profiles) {
+                    const opt = document.createElement('option');
+                    opt.value = p.id;
+                    opt.textContent = p.name;
+                    if (p.id === _exportAsState.profileId) opt.selected = true;
+                    profSel.appendChild(opt);
+                }
+            }
+            const prevCanvas = document.getElementById('exportAsPreviewCanvas');
+            if (prevCanvas && engine.canvas) {
+                const ratio = Math.min(220 / Math.max(1, engine.width), 220 / Math.max(1, engine.height), 1);
+                prevCanvas.width = Math.max(1, Math.round(engine.width * ratio));
+                prevCanvas.height = Math.max(1, Math.round(engine.height * ratio));
+                const pctx = prevCanvas.getContext('2d');
+                pctx.clearRect(0, 0, prevCanvas.width, prevCanvas.height);
+                pctx.drawImage(engine.canvas, 0, 0, prevCanvas.width, prevCanvas.height);
+            }
+            refreshExportAsUI();
+            openModal('modalExportAs');
+        }
+
+        function onExportAsFormatChange(v) { if (_exportAsState) { ExportAsModal.setFormat(_exportAsState, v); refreshExportAsUI(); } }
+        function onExportAsColorSpaceChange(v) { if (_exportAsState) { ExportAsModal.setColorSpace(_exportAsState, v); refreshExportAsUI(); } }
+        function onExportAsProfileChange(v) { if (_exportAsState) { _exportAsState.profileId = v; refreshExportAsUI(); } }
+        function onExportAsQualityChange(v) { if (_exportAsState) { _exportAsState.quality = Math.max(1, Math.min(100, parseInt(v, 10) || 92)); refreshExportAsUI(); } }
+        function onExportAsScalePreset(s) { if (_exportAsState) { ExportAsModal.setScale(_exportAsState, s); refreshExportAsUI(); } }
+        function onExportAsDimChange(axis, v) { if (_exportAsState) { ExportAsModal.setDimensions(_exportAsState, { [axis]: v }); refreshExportAsUI(); } }
+
+        async function confirmExportAsModal() {
+            if (!_exportAsState) return;
+            const st = _exportAsState;
+            closeModal('modalExportAs');
+            if (st.format === 'psd') {
+                return handleExportPSD();
+            }
+            const rgba = ExportAsModal.resampleCanvasRgba(engine.canvas, st.width, st.height);
+            const fileName = ExportAsModal.defaultFileName(st);
+            if (st.colorSpace === 'cmyk' && window.compositorRust && window.compositorRust.exportCmyk) {
+                const opts = CMYKProofing.buildExportOptions(st.format === 'jpeg' ? 'jpeg' : (st.format === 'pdf' ? 'pdf' : 'tiff'), {
+                    rgba,
+                    width: st.width,
+                    height: st.height,
+                    dpi: st.dpi || 300,
+                    quality: st.quality,
+                    profileId: st.profileId,
+                    defaultPath: fileName
+                });
+                const res = await window.compositorRust.exportCmyk(opts);
+                if (res && res.success) engine.notifyStatus(`Exported ${fileName} (CMYK).`);
+                else if (res && !res.canceled) engine.notifyStatus(`Export failed: ${res.error}`);
+                return;
+            }
+            if (window.compositorRust && window.compositorRust.exportImage) {
+                const res = await window.compositorRust.exportImage({
+                    format: st.format,
+                    width: st.width,
+                    height: st.height,
+                    quality: st.quality,
+                    bitDepth: 8,
+                    rgba,
+                    defaultPath: fileName
+                });
+                if (res && res.success) engine.notifyStatus(`Exported ${fileName}.`);
+                else if (res && !res.canceled) engine.notifyStatus(`Export failed: ${res.error}`);
+                return;
+            }
+            // Browser fallback
+            const mime = st.format === 'jpeg' ? 'image/jpeg' : (st.format === 'webp' ? 'image/webp' : 'image/png');
+            const tmp = document.createElement('canvas');
+            tmp.width = st.width;
+            tmp.height = st.height;
+            const tctx = tmp.getContext('2d');
+            if (st.format === 'jpeg') { tctx.fillStyle = '#ffffff'; tctx.fillRect(0, 0, st.width, st.height); }
+            tctx.drawImage(engine.canvas, 0, 0, st.width, st.height);
+            const a = document.createElement('a');
+            a.href = tmp.toDataURL(mime, st.quality / 100);
+            a.download = fileName;
+            a.click();
+            engine.notifyStatus(`Exported ${fileName}.`);
+        }
+
+        const _recentStore = typeof RecentProjects !== 'undefined' ? RecentProjects.createStore() : null;
+
+        function refreshRecentProjectsMenu() {
+            const el = document.getElementById('recentProjectsMenu');
+            if (!el || !_recentStore || typeof RecentProjects === 'undefined') return;
+            RecentProjects.renderSubmenu(el, _recentStore.list(), {
+                onOpen: (p) => {
+                    document.querySelectorAll('.menu-item').forEach(m => m.classList.remove('active'));
+                    openPath(p);
+                },
+                onClear: () => {
+                    _recentStore.clear();
+                    refreshRecentProjectsMenu();
+                }
+            });
+        }
+
+        async function importSinglePathAsLayer(filePath, kind) {
+            if (kind === 'raw' && window.compositorRust && window.compositorRust.developRaw) {
+                await openRawDevelopModal(filePath, { intoExistingCanvas: true });
+                return;
+            }
+            if (kind === 'pdf' && window.compositorRust && window.compositorRust.decodePdfPages) {
+                const decoded = await window.compositorRust.decodePdfPages(filePath, {
+                    dpi: 300, fitWidth: engine.width, fitHeight: engine.height
+                });
+                PdfImporter.applyDecodedPdfToEngine(engine, decoded, { intoExistingCanvas: true });
+                engine.notifyStatus(`Imported PDF (${decoded.pages.length} pages)`);
+                return;
+            }
+            const img = await decodeImageFile(filePath);
+            const layer = engine.addLayer(baseName(filePath), img.width, img.height);
+            layer.ctx.drawImage(img, 0, 0);
+            engine.recordHistory('Import Dropped Image');
+            engine.render();
+            engine.notifyUI();
+            engine.notifyStatus(`Imported ${baseName(filePath)}`);
+        }
+
+        // Initialize Recent Projects, Native File Drop, Alt-distance keyup reset, and NumericScrub
+        (function initBlock1UI() {
+            refreshRecentProjectsMenu();
+            if (_recentStore && window.compositorRust && typeof window.compositorRust.checkPathsExist === 'function') {
+                _recentStore.pruneMissing(window.compositorRust.checkPathsExist).then(refreshRecentProjectsMenu);
+            }
+            if (typeof FileDrop !== 'undefined') {
+                FileDrop.attach({
+                    overlayEl: document.getElementById('fileDropOverlay'),
+                    electronAPI: window.electronAPI,
+                    onPaths: async (paths) => {
+                        await FileDrop.routeDroppedPaths(paths, {
+                            openPath,
+                            importLayerPath: importSinglePathAsLayer
+                        }, { hasExistingDocument: engine.layers.length > 0 });
+                    },
+                    onBrowserFiles: async (files) => {
+                        for (const f of files) {
+                            const reader = new FileReader();
+                            reader.onload = async (evt) => {
+                                if (f.name.endsWith('.comp')) {
+                                    const project = await ProjectStore.deserializeProject(evt.target.result.split(',')[1], window.JSZip);
+                                    DocumentTabs.open(f.name, null, () => loadProjectIntoEngine(project));
+                                } else {
+                                    const image = await loadImageElement(evt.target.result);
+                                    const layer = engine.addLayer(f.name, image.width, image.height);
+                                    layer.ctx.drawImage(image, 0, 0);
+                                    engine.recordHistory('Import Dropped Image');
+                                    engine.render();
+                                    engine.notifyUI();
+                                }
+                            };
+                            reader.readAsDataURL(f);
+                        }
+                    }
+                });
+            }
+            if (typeof NumericScrub !== 'undefined') {
+                NumericScrub.autoAttach(document);
+            }
+            window.addEventListener('keyup', (e) => {
+                if (e.key === 'Alt' && engine._distanceMeasurement) {
+                    engine._distanceMeasurement = null;
+                    engine.renderOverlay();
+                }
+            });
+        })();
 
         async function handleExportCMYK(format) {
             if (!window.compositorRust || typeof window.compositorRust.exportCmyk !== 'function') {

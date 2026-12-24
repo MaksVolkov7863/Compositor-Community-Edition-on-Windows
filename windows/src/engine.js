@@ -1256,6 +1256,17 @@ class CompositorEngine {
         if (this.interactiveSession) {
             this._renderInteractiveOverlay();
         }
+
+        if (this._distanceMeasurement && typeof LayerDistances !== 'undefined') {
+            LayerDistances.drawDistances(this.overlayCtx, this._distanceMeasurement, this.viewport ? this.viewport.zoom : 1);
+        }
+
+        if (this._eyedropperSample && typeof SampleRingOverlay !== 'undefined') {
+            SampleRingOverlay.drawSampleRing(this.overlayCtx, this._eyedropperSample, {
+                previousColor: this.foregroundColor || '#000000',
+                zoom: this.viewport ? this.viewport.zoom : 1
+            });
+        }
     }
 
     startMarchingAntsLoop() {
@@ -1461,7 +1472,36 @@ class CompositorEngine {
             this.lastPointer = { x: docX, y: docY };
             return;
         }
-        if (!this.isInteracting) return;
+        if (!this.isInteracting) {
+            let needsOverlay = false;
+            if (alt && this.currentTool === 'move' && typeof LayerDistances !== 'undefined') {
+                const active = this.getActiveLayer();
+                const hovered = LayerDistances.hitTestHoverLayer(this.layers, active ? active.id : null, docX, docY);
+                this._distanceMeasurement = LayerDistances.computeDistances(
+                    LayerDistances.rectOfLayer(active),
+                    hovered ? LayerDistances.rectOfLayer(hovered) : null,
+                    { width: this.width, height: this.height }
+                );
+                needsOverlay = true;
+            } else if (this._distanceMeasurement) {
+                this._distanceMeasurement = null;
+                needsOverlay = true;
+            }
+
+            if (this.currentTool === 'eyedropper' && typeof SampleRingOverlay !== 'undefined' &&
+                docX >= 0 && docY >= 0 && docX < this.width && docY < this.height) {
+                this._eyedropperSample = SampleRingOverlay.sampleGridFromContext(this.ctx, this.width, this.height, docX, docY, 5);
+                needsOverlay = true;
+            } else if (this._eyedropperSample) {
+                this._eyedropperSample = null;
+                needsOverlay = true;
+            }
+            if (needsOverlay) this.renderOverlay();
+            return;
+        }
+        if (this._distanceMeasurement) {
+            this._distanceMeasurement = null;
+        }
         const dx = docX - this.lastPointer.x;
         const dy = docY - this.lastPointer.y;
 

@@ -103,11 +103,38 @@
                 const payload = event.payload || {};
                 callback(payload.action, payload.data);
             });
+        },
+        onFileDrop: (callbacks = {}) => {
+            const unlisteners = [];
+            const bind = (evtName, fn) => {
+                if (typeof fn !== 'function') return;
+                try {
+                    const p = listen(evtName, (event) => fn(event.payload || {}));
+                    unlisteners.push(p);
+                } catch (_) {}
+            };
+            bind('tauri://drag-enter', callbacks.onEnter);
+            bind('tauri://drag-over', callbacks.onOver);
+            bind('tauri://drag-leave', callbacks.onLeave);
+            bind('tauri://drag-drop', callbacks.onDrop);
+            return () => unlisteners.forEach(p => Promise.resolve(p).then(u => typeof u === 'function' && u()).catch(() => {}));
         }
     };
 
     // Direct access to native Rust engine commands (100% zero-base64 raw binary IPC)
     root.compositorRust = {
+        checkPathsExist: (paths) => invoke('check_paths_exist', { paths: Array.isArray(paths) ? paths : [] }),
+        exportImage: (options) => {
+            const bytes = toUint8(options.rgba);
+            return invoke('image_export_raw', packBinaryPacket({
+                format: options.format || 'png',
+                width: options.width,
+                height: options.height,
+                quality: options.quality !== undefined ? options.quality : 92,
+                bitDepth: options.bitDepth || 8,
+                defaultPath: options.defaultPath || null
+            }, bytes));
+        },
         inspectComp: (filePath) => invoke('comp_inspect', { filePath }),
         listSystemFonts: () => invoke('list_system_fonts'),
         listCmykProfiles: () => invoke('cmyk_list_profiles'),
