@@ -1955,14 +1955,25 @@ fn run_pixel_operation(
             height,
             &serde_json::from_value(spec["effect"].clone()).map_err(parse_error)?,
         ),
-        "levels" => apply_levels(
-            &mut pixels,
-            spec["blackPoint"].as_f64().unwrap_or(0.0) as f32,
-            spec["gamma"].as_f64().unwrap_or(1.0) as f32,
-            spec["whitePoint"].as_f64().unwrap_or(255.0) as f32,
-            spec["outBlack"].as_f64().unwrap_or(0.0) as f32,
-            spec["outWhite"].as_f64().unwrap_or(255.0) as f32,
-        ),
+        "levels" => {
+            let black = spec["blackPoint"].as_f64().unwrap_or(0.0) as f32;
+            let gamma = spec["gamma"].as_f64().unwrap_or(1.0) as f32;
+            let white = spec["whitePoint"].as_f64().unwrap_or(255.0) as f32;
+            let out_black = spec["outBlack"].as_f64().unwrap_or(0.0) as f32;
+            let out_white = spec["outWhite"].as_f64().unwrap_or(255.0) as f32;
+            let mut done = false;
+            if width.saturating_mul(height) >= 262_144 {
+                if let Some(out) = compositor_render::gpu::gpu_apply_levels(
+                    &pixels, width, height, black, gamma, white, out_black, out_white,
+                ) {
+                    pixels = out;
+                    done = true;
+                }
+            }
+            if !done {
+                apply_levels(&mut pixels, black, gamma, white, out_black, out_white);
+            }
+        }
         "auto_levels" => {
             let clip = spec["clipPercent"].as_f64().unwrap_or(0.1) as f32;
             let _ = apply_auto_levels(&mut pixels, clip);
@@ -1979,8 +1990,27 @@ fn run_pixel_operation(
         "camera_raw" => {
             let settings: CameraRawSettings =
                 serde_json::from_value(spec["settings"].clone()).unwrap_or_default();
+            let simple_color_only = !settings.has_geometry()
+                && settings.lens_distortion.abs() <= 1e-3
+                && settings.chromatic_aberration_rb.abs() <= 1e-3
+                && settings.luminance_nr <= 0.5
+                && settings.color_nr <= 0.5
+                && settings.sharpening_amount <= 0.5
+                && settings.vignette_amount.abs() <= 0.5
+                && settings.grain_amount <= 0.5;
             if width > 0 && height > 0 {
-                apply_camera_raw_full(&mut pixels, width, height, &settings);
+                let mut done = false;
+                if simple_color_only && width.saturating_mul(height) >= 262_144 {
+                    if let Some(out) = compositor_render::gpu::gpu_apply_camera_raw_lut(
+                        &pixels, width, height, &settings,
+                    ) {
+                        pixels = out;
+                        done = true;
+                    }
+                }
+                if !done {
+                    apply_camera_raw_full(&mut pixels, width, height, &settings);
+                }
             } else {
                 apply_camera_raw(&mut pixels, &settings);
             }
@@ -2807,7 +2837,16 @@ fn perspective_crop_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::
     let (auto_w, auto_h) = DistortWarp::perspective_crop_output_size(pts);
     let out_w = hdr.out_width.unwrap_or(auto_w).clamp(1, 16384);
     let out_h = hdr.out_height.unwrap_or(auto_h).clamp(1, 16384);
-    let out = DistortWarp::perspective_crop_rgba(rgba, hdr.width, hdr.height, pts, out_w, out_h);
+    let out = if out_w.saturating_mul(out_h) >= 262_144 {
+        compositor_render::gpu::gpu_perspective_crop_rgba(
+            rgba, hdr.width, hdr.height, pts, out_w, out_h,
+        )
+        .unwrap_or_else(|| {
+            DistortWarp::perspective_crop_rgba(rgba, hdr.width, hdr.height, pts, out_w, out_h)
+        })
+    } else {
+        DistortWarp::perspective_crop_rgba(rgba, hdr.width, hdr.height, pts, out_w, out_h)
+    };
     pack_binary_response(
         &serde_json::json!({ "success": true, "width": out_w, "height": out_h }),
         &out,
