@@ -326,8 +326,8 @@
         applyInvert: (rgba, mask = null) =>
             invokeRawFilter(rgba, { op: 'invert' }, mask),
 
-        applyCameraRaw: (rgba, settings, mask = null) =>
-            invokeRawFilter(rgba, { op: 'camera_raw', settings: settings || {} }, mask),
+        applyCameraRaw: (rgba, settings, mask = null, width = 0, height = 0) =>
+            invokeRawFilter(rgba, { op: 'camera_raw', width, height, settings: settings || {} }, mask),
 
         applyMotionBlur: (rgba, width, height, angle, distance, mask = null) =>
             invokeRawFilter(rgba, { op: 'motion_blur', width, height, angle, distance }, mask),

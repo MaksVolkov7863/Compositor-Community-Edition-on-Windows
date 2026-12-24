@@ -15,12 +15,12 @@ use compositor_format::{
 };
 use compositor_render::{
     apply_add_noise, apply_auto_contrast, apply_auto_levels, apply_bloom_glow, apply_blur_brush,
-    apply_camera_raw, apply_clone_stamp, apply_color_overlay, apply_content_aware_fill,
-    apply_dither, apply_drop_shadow, apply_exposure, apply_fill_opacity, apply_film_grain,
-    apply_gaussian_blur, apply_gradient_map, apply_hue_saturation, apply_inner_glow,
-    apply_inner_shadow, apply_lens_effects, apply_levels, apply_liquify_dab, apply_mesh_warp,
-    apply_motion_blur, apply_outer_glow, apply_pen_stroke, apply_pencil_stroke, apply_pixelate,
-    apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
+    apply_camera_raw, apply_camera_raw_full, apply_clone_stamp, apply_color_overlay,
+    apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure, apply_fill_opacity,
+    apply_film_grain, apply_gaussian_blur, apply_gradient_map, apply_hue_saturation,
+    apply_inner_glow, apply_inner_shadow, apply_lens_effects, apply_levels, apply_liquify_dab,
+    apply_mesh_warp, apply_motion_blur, apply_outer_glow, apply_pen_stroke, apply_pencil_stroke,
+    apply_pixelate, apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
     apply_scanlines, apply_sharpen, apply_smudge_stroke, apply_spot_healing, apply_stroke,
     apply_tonal_contrast, apply_vignette, apply_volumetric_light,
     apply_volumetric_light_with_depth, blend_pixels, blend_with_selection_mask,
@@ -1979,7 +1979,11 @@ fn run_pixel_operation(
         "camera_raw" => {
             let settings: CameraRawSettings =
                 serde_json::from_value(spec["settings"].clone()).unwrap_or_default();
-            apply_camera_raw(&mut pixels, &settings);
+            if width > 0 && height > 0 {
+                apply_camera_raw_full(&mut pixels, width, height, &settings);
+            } else {
+                apply_camera_raw(&mut pixels, &settings);
+            }
         }
         "gaussian_blur" => apply_gaussian_blur(
             &mut pixels,

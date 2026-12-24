@@ -2727,7 +2727,7 @@ class CompositorEngine {
             ? (this.selection.mask || this.selectionMask())
             : null;
         if ((!this.selection || selMask) && this._applyRustPixelOp(layer, 'Camera Raw Filter', (rust, px) =>
-            rust.applyCameraRaw(px, settings, selMask)
+            rust.applyCameraRaw(px, settings, selMask, layer.width, layer.height)
         )) return;
 
         const temperature = Math.max(-100, Math.min(100, settings.temperature || 0));

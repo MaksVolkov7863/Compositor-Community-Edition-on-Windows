@@ -36,7 +36,7 @@ const WIN_TESTS_DIR = path.join(ROOT_DIR, 'windows', 'tests');
 //   'macos-only' - macOS AppKit / SwiftUI / XCUITest specific
 //   'helper'     - Test fixture / helper (not an executable test suite)
 const SUITE_MAPPINGS = {
-    'AdjustmentCacheTests': { status: 'partial', js: 'windows/tests/adjustments-filters.test.js', desc: 'Adjustment preview/cache behavior' },
+    'AdjustmentCacheTests': { status: 'js', js: 'windows/tests/adjustment-cache.test.js', desc: 'Downscaled adjustment preview proxy cache & stale-revision cancellation' },
     'AdjustmentLayerTests': { status: 'js', js: 'windows/tests/adjustments-filters.test.js', desc: 'Adjustment layers (Levels, Curves, Hue/Sat, Invert)' },
     'AdjustmentPerformanceTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Adjustment throughput (needs Windows benchmark)' },
     'BlendShortcutTests': { status: 'js', js: 'windows/tests/blend-modes.test.js', desc: 'Blend mode cycle shortcuts and math' },
@@ -52,7 +52,7 @@ const SUITE_MAPPINGS = {
     'CameraRawGPUPerformanceTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Camera Raw runs on Rayon CPU; GPU shader benchmark pending on Windows' },
     'CameraRawGPUTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Camera Raw CPU parity tested; GPU compute shader pending' },
     'CameraRawResetTests': { status: 'js', js: 'windows/tests/camera-raw.test.js', desc: 'Camera Raw parameter reset behavior' },
-    'CameraRawScopePerformanceTests': { status: 'partial', js: 'windows/tests/camera-raw.test.js', desc: 'Histogram / scope updates during Camera Raw edits' },
+    'CameraRawScopePerformanceTests': { status: 'js', js: 'windows/tests/adjustment-cache.test.js', desc: 'Live RGB histogram & luma waveform scope throughput during Camera Raw edits' },
     'CameraRawSliderTests': { status: 'js', js: 'windows/tests/camera-raw.test.js', desc: 'Camera Raw slider clamping and zero-snapping' },
     'CameraRawTests': { status: 'rust+js', js: 'windows/tests/camera-raw.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Camera Raw temperature, tint, exposure, highlights, shadows' },
     'CanvasEntryTests': { status: 'js', js: 'windows/tests/canvas-size-anchors.test.js', desc: 'New canvas initialization and dimensions' },

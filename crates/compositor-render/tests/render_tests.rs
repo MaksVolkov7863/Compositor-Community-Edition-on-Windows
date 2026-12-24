@@ -612,3 +612,77 @@ fn auto_levels_contrast_perspective_crop_and_depth_fog() {
         "foreground depth should attenuate volumetric shafts"
     );
 }
+
+#[test]
+fn camera_raw_full_tabs_hsl_grading_calibration_optics_geometry_and_lut() {
+    use compositor_render::{
+        apply_camera_raw, apply_camera_raw_full, apply_camera_raw_lut, build_camera_raw_lut,
+        CameraRawSettings, CAMERA_RAW_LUT_DIM,
+    };
+
+    // 1. 8-band HSL Color Mixer shifts pure red without shifting pure blue
+    let mut px = vec![
+        220, 30, 30, 255, // red
+        30, 40, 220, 255, // blue
+    ];
+    let mut s = CameraRawSettings::default();
+    s.hsl_saturation[0] = -100.0; // desaturate Red band only
+    apply_camera_raw(&mut px, &s);
+    assert!(
+        (px[0] as i32 - px[1] as i32).abs() < 40,
+        "red pixel should be desaturated: {:?}",
+        &px[0..4]
+    );
+    assert!(
+        px[6] > 200 && px[4] < 60,
+        "blue pixel should stay saturated"
+    );
+
+    // 2. 33^3 3D LUT matches direct evaluation closely across diverse colors
+    let mut rich = CameraRawSettings {
+        exposure: 0.4,
+        contrast: 15.0,
+        temperature: 20.0,
+        vibrance: 25.0,
+        grade_shadows_hue: 210.0,
+        grade_shadows_sat: 35.0,
+        red_primary_hue: 15.0,
+        ..Default::default()
+    };
+    rich.hsl_luminance[3] = 20.0;
+    let lut = build_camera_raw_lut(&rich);
+    assert_eq!(lut.len(), CAMERA_RAW_LUT_DIM.pow(3));
+
+    let mut direct = vec![40, 120, 200, 255, 210, 80, 45, 255, 128, 128, 128, 255];
+    let mut via_lut = direct.clone();
+    apply_camera_raw(&mut direct, &rich);
+    apply_camera_raw_lut(&mut via_lut, &lut);
+    let max_diff = direct
+        .iter()
+        .zip(via_lut.iter())
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(
+        max_diff <= 4,
+        "33^3 Camera Raw LUT should match direct evaluation within 4 LSB (got {max_diff})"
+    );
+
+    // 3. Full pipeline with Geometry + Optics + Vignette + Sharpen runs cleanly on 32x32 frame
+    let mut frame = vec![140u8; 32 * 32 * 4];
+    for p in frame.as_chunks_mut::<4>().0 {
+        p[3] = 255;
+    }
+    let full_s = CameraRawSettings {
+        upright_vertical: 25.0,
+        lens_distortion: 20.0,
+        chromatic_aberration_rb: 15.0,
+        vignette_amount: 40.0,
+        sharpening_amount: 30.0,
+        luminance_nr: 20.0,
+        ..Default::default()
+    };
+    let before = frame.clone();
+    apply_camera_raw_full(&mut frame, 32, 32, &full_s);
+    assert_ne!(frame, before);
+}

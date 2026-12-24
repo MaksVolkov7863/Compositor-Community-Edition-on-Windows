@@ -23,7 +23,10 @@ pub use brushes_warp::{
     apply_liquify_dab, apply_mesh_warp, apply_pen_stroke, apply_pencil_stroke, apply_smudge_stroke,
     LiquifyMode, MeshWarpGrid, StrokePoint,
 };
-pub use camera_raw::{apply_camera_raw, CameraRawSettings};
+pub use camera_raw::{
+    apply_camera_raw, apply_camera_raw_full, apply_camera_raw_lut, build_camera_raw_lut,
+    evaluate_camera_raw_pixel, CameraRawSettings, CAMERA_RAW_LUT_DIM,
+};
 pub use curves::{CurvePoint, CurvesSettings};
 pub use effects::{
     apply_color_overlay, apply_drop_shadow, apply_fill_opacity, apply_inner_glow,

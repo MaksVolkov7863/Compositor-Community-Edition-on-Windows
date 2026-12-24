@@ -4,7 +4,7 @@
 //! non-destructive filter/adjustment layers, and 8K+ support).
 use crate::{
     blend::blend_pixel,
-    camera_raw::{apply_camera_raw, CameraRawSettings},
+    camera_raw::{apply_camera_raw_full, CameraRawSettings},
     curves::CurvesSettings,
     effects::{
         apply_color_overlay, apply_drop_shadow, apply_fill_opacity, apply_inner_glow,
@@ -1675,7 +1675,7 @@ pub fn apply_filter_layer_op(buf: &mut [u8], width: u32, height: u32, op: &Filte
         ),
         "camera-raw" => {
             let settings: CameraRawSettings = serde_json::from_value(p.clone()).unwrap_or_default();
-            apply_camera_raw(buf, &settings);
+            apply_camera_raw_full(buf, width, height, &settings);
         }
         "vignette" => apply_vignette(
             buf,

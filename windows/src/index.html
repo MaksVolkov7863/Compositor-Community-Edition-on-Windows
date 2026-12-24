@@ -1308,86 +1308,184 @@
         <button class="btn btn-primary" style="padding:4px 10px; font-size:11px;" onclick="commitInteractiveHud()">Apply</button>
     </div>
 
-    <!-- Camera Raw Filter Dialog -->
+    <!-- Camera Raw Filter Dialog (4 Tabs: Basic, Color, Detail & Optics, Geometry & Calibration + Live Scopes) -->
     <div class="modal-overlay" id="modalCameraRaw">
-        <div class="modal-dialog" style="width:460px; max-height:85vh; display:flex; flex-direction:column;">
+        <div class="modal-dialog" style="width:540px; max-height:90vh; display:flex; flex-direction:column;">
             <div class="modal-header">
                 <span>Camera Raw Filter</span>
                 <button class="modal-close-btn" onclick="closeModal('modalCameraRaw')">×</button>
             </div>
-            <div class="modal-content" style="overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:8px;">
-                <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:4px;">WHITE BALANCE</div>
-                <div class="form-row">
-                    <span class="form-label">Temperature:</span>
-                    <input type="range" id="crTemperature" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crTempVal').value=this.value">
-                    <input type="number" id="crTempVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crTemperature').value=this.value">
+            <div style="padding:8px 14px 4px; border-bottom:1px solid var(--border-color); background:var(--bg-darker);">
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+                    <span style="font-size:11px; color:var(--text-muted); font-weight:600;">LIVE SCOPE</span>
+                    <div style="display:flex; gap:4px;">
+                        <button class="btn btn-secondary" style="padding:2px 8px; font-size:11px;" onclick="setCameraRawScopeMode('histogram')">Histogram</button>
+                        <button class="btn btn-secondary" style="padding:2px 8px; font-size:11px;" onclick="setCameraRawScopeMode('waveform')">Waveform</button>
+                    </div>
                 </div>
-                <div class="form-row">
-                    <span class="form-label">Tint:</span>
-                    <input type="range" id="crTint" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crTintVal').value=this.value">
-                    <input type="number" id="crTintVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crTint').value=this.value">
+                <canvas id="crScopeCanvas" width="480" height="72" style="width:100%; height:72px; border:1px solid var(--border-color); border-radius:4px; display:block;"></canvas>
+                <div style="display:flex; gap:4px; margin-top:8px;" id="crTabBar">
+                    <button class="btn btn-primary" data-cr-tab="basic" style="flex:1; padding:4px 6px; font-size:11px;" onclick="switchCameraRawTab('basic')">Basic</button>
+                    <button class="btn btn-secondary" data-cr-tab="color" style="flex:1; padding:4px 6px; font-size:11px;" onclick="switchCameraRawTab('color')">Color</button>
+                    <button class="btn btn-secondary" data-cr-tab="detail" style="flex:1; padding:4px 6px; font-size:11px;" onclick="switchCameraRawTab('detail')">Detail &amp; Optics</button>
+                    <button class="btn btn-secondary" data-cr-tab="geometry" style="flex:1; padding:4px 6px; font-size:11px;" onclick="switchCameraRawTab('geometry')">Geometry &amp; Cal</button>
+                </div>
+            </div>
+            <div class="modal-content" style="overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:8px;" oninput="scheduleCameraRawScopeRefresh()">
+                <!-- Tab 1: Basic -->
+                <div id="crPaneBasic" style="display:flex; flex-direction:column; gap:8px;">
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:4px;">WHITE BALANCE</div>
+                    <div class="form-row">
+                        <span class="form-label">Temperature:</span>
+                        <input type="range" id="crTemperature" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crTempVal').value=this.value">
+                        <input type="number" id="crTempVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crTemperature').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Tint:</span>
+                        <input type="range" id="crTint" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crTintVal').value=this.value">
+                        <input type="number" id="crTintVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crTint').value=this.value">
+                    </div>
+
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:8px;">TONE</div>
+                    <div class="form-row">
+                        <span class="form-label">Exposure:</span>
+                        <input type="range" id="crExposure" class="option-slider" min="-5" max="5" step="0.05" value="0" style="flex:1" oninput="document.getElementById('crExpVal').value=this.value">
+                        <input type="number" id="crExpVal" class="option-input" value="0" min="-5" max="5" step="0.05" style="width:48px" onchange="document.getElementById('crExposure').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Contrast:</span>
+                        <input type="range" id="crContrast" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crContrastVal').value=this.value">
+                        <input type="number" id="crContrastVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crContrast').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Highlights:</span>
+                        <input type="range" id="crHighlights" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crHighVal').value=this.value">
+                        <input type="number" id="crHighVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crHighlights').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Shadows:</span>
+                        <input type="range" id="crShadows" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crShadowVal').value=this.value">
+                        <input type="number" id="crShadowVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crShadows').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Whites:</span>
+                        <input type="range" id="crWhites" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crWhiteVal').value=this.value">
+                        <input type="number" id="crWhiteVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crWhites').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Blacks:</span>
+                        <input type="range" id="crBlacks" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crBlackVal').value=this.value">
+                        <input type="number" id="crBlackVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crBlacks').value=this.value">
+                    </div>
+
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:8px;">PRESENCE</div>
+                    <div class="form-row">
+                        <span class="form-label">Texture:</span>
+                        <input type="range" id="crTexture" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crTextureVal').value=this.value">
+                        <input type="number" id="crTextureVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crTexture').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Clarity:</span>
+                        <input type="range" id="crClarity" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crClarityVal').value=this.value">
+                        <input type="number" id="crClarityVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crClarity').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Dehaze:</span>
+                        <input type="range" id="crDehaze" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crDehazeVal').value=this.value">
+                        <input type="number" id="crDehazeVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crDehaze').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Vibrance:</span>
+                        <input type="range" id="crVibrance" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crVibVal').value=this.value">
+                        <input type="number" id="crVibVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crVibrance').value=this.value">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Saturation:</span>
+                        <input type="range" id="crSaturation" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crSatVal').value=this.value">
+                        <input type="number" id="crSatVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crSaturation').value=this.value">
+                    </div>
                 </div>
 
-                <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:8px;">TONE</div>
-                <div class="form-row">
-                    <span class="form-label">Exposure:</span>
-                    <input type="range" id="crExposure" class="option-slider" min="-5" max="5" step="0.05" value="0" style="flex:1" oninput="document.getElementById('crExpVal').value=this.value">
-                    <input type="number" id="crExpVal" class="option-input" value="0" min="-5" max="5" step="0.05" style="width:48px" onchange="document.getElementById('crExposure').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Contrast:</span>
-                    <input type="range" id="crContrast" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crContrastVal').value=this.value">
-                    <input type="number" id="crContrastVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crContrast').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Highlights:</span>
-                    <input type="range" id="crHighlights" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crHighVal').value=this.value">
-                    <input type="number" id="crHighVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crHighlights').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Shadows:</span>
-                    <input type="range" id="crShadows" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crShadowVal').value=this.value">
-                    <input type="number" id="crShadowVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crShadows').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Whites:</span>
-                    <input type="range" id="crWhites" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crWhiteVal').value=this.value">
-                    <input type="number" id="crWhiteVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crWhites').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Blacks:</span>
-                    <input type="range" id="crBlacks" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crBlackVal').value=this.value">
-                    <input type="number" id="crBlackVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crBlacks').value=this.value">
+                <!-- Tab 2: Color Mixer (8-band HSL) & Color Grading -->
+                <div id="crPaneColor" style="display:none; flex-direction:column; gap:8px;">
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px;">COLOR MIXER (8-BAND HSL)</div>
+                    <div class="form-row">
+                        <span class="form-label">Channel:</span>
+                        <select id="crHslBandSelect" class="form-control" onchange="loadCameraRawHslBand(this.value)">
+                            <option value="0">Red</option>
+                            <option value="1">Orange</option>
+                            <option value="2">Yellow</option>
+                            <option value="3">Green</option>
+                            <option value="4">Aqua</option>
+                            <option value="5">Blue</option>
+                            <option value="6">Purple</option>
+                            <option value="7">Magenta</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Band Hue:</span>
+                        <input type="range" id="crHslHue" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="updateCameraRawHsl('hsl_hue', this.value, 'crHslHueVal')">
+                        <input type="number" id="crHslHueVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="updateCameraRawHsl('hsl_hue', this.value, 'crHslHue')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Band Sat:</span>
+                        <input type="range" id="crHslSat" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="updateCameraRawHsl('hsl_saturation', this.value, 'crHslSatVal')">
+                        <input type="number" id="crHslSatVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="updateCameraRawHsl('hsl_saturation', this.value, 'crHslSat')">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Band Lum:</span>
+                        <input type="range" id="crHslLum" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="updateCameraRawHsl('hsl_luminance', this.value, 'crHslLumVal')">
+                        <input type="number" id="crHslLumVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="updateCameraRawHsl('hsl_luminance', this.value, 'crHslLum')">
+                    </div>
+
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:6px;">COLOR GRADING</div>
+                    <div class="form-row">
+                        <span class="form-label">Shadows Hue/Sat:</span>
+                        <input type="number" id="crGradeShHue" class="option-input" min="0" max="360" value="220" style="width:54px">
+                        <input type="range" id="crGradeShSat" class="option-slider" min="0" max="100" value="0" style="flex:1">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Midtones Hue/Sat:</span>
+                        <input type="number" id="crGradeMidHue" class="option-input" min="0" max="360" value="40" style="width:54px">
+                        <input type="range" id="crGradeMidSat" class="option-slider" min="0" max="100" value="0" style="flex:1">
+                    </div>
+                    <div class="form-row">
+                        <span class="form-label">Highlights Hue/Sat:</span>
+                        <input type="number" id="crGradeHiHue" class="option-input" min="0" max="360" value="45" style="width:54px">
+                        <input type="range" id="crGradeHiSat" class="option-slider" min="0" max="100" value="0" style="flex:1">
+                    </div>
                 </div>
 
-                <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:8px;">PRESENCE</div>
-                <div class="form-row">
-                    <span class="form-label">Texture:</span>
-                    <input type="range" id="crTexture" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crTextureVal').value=this.value">
-                    <input type="number" id="crTextureVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crTexture').value=this.value">
+                <!-- Tab 3: Detail & Optics -->
+                <div id="crPaneDetail" style="display:none; flex-direction:column; gap:8px;">
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px;">DETAIL</div>
+                    <div class="form-row"><span class="form-label">Sharpening:</span><input type="range" id="crSharpen" class="option-slider" min="0" max="150" value="0" style="flex:1"><input type="number" id="crSharpenVal" class="option-input" value="0" min="0" max="150" style="width:48px" oninput="document.getElementById('crSharpen').value=this.value"></div>
+                    <div class="form-row"><span class="form-label">Luminance NR:</span><input type="range" id="crLumNR" class="option-slider" min="0" max="100" value="0" style="flex:1"><input type="number" id="crLumNRVal" class="option-input" value="0" min="0" max="100" style="width:48px" oninput="document.getElementById('crLumNR').value=this.value"></div>
+                    <div class="form-row"><span class="form-label">Color NR:</span><input type="range" id="crColorNR" class="option-slider" min="0" max="100" value="0" style="flex:1"><input type="number" id="crColorNRVal" class="option-input" value="0" min="0" max="100" style="width:48px" oninput="document.getElementById('crColorNR').value=this.value"></div>
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:6px;">OPTICS &amp; EFFECTS</div>
+                    <div class="form-row"><span class="form-label">Lens Distortion:</span><input type="range" id="crDistortion" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Chromatic Aberr:</span><input type="range" id="crCA" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Vignette:</span><input type="range" id="crVignette" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Grain Amount:</span><input type="range" id="crGrain" class="option-slider" min="0" max="100" value="0" style="flex:1"></div>
                 </div>
-                <div class="form-row">
-                    <span class="form-label">Clarity:</span>
-                    <input type="range" id="crClarity" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crClarityVal').value=this.value">
-                    <input type="number" id="crClarityVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crClarity').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Dehaze:</span>
-                    <input type="range" id="crDehaze" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crDehazeVal').value=this.value">
-                    <input type="number" id="crDehazeVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crDehaze').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Vibrance:</span>
-                    <input type="range" id="crVibrance" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crVibVal').value=this.value">
-                    <input type="number" id="crVibVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crVibrance').value=this.value">
-                </div>
-                <div class="form-row">
-                    <span class="form-label">Saturation:</span>
-                    <input type="range" id="crSaturation" class="option-slider" min="-100" max="100" value="0" style="flex:1" oninput="document.getElementById('crSatVal').value=this.value">
-                    <input type="number" id="crSatVal" class="option-input" value="0" min="-100" max="100" style="width:48px" onchange="document.getElementById('crSaturation').value=this.value">
+
+                <!-- Tab 4: Geometry & Calibration -->
+                <div id="crPaneGeometry" style="display:none; flex-direction:column; gap:8px;">
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px;">GEOMETRY (UPRIGHT)</div>
+                    <div class="form-row"><span class="form-label">Vertical:</span><input type="range" id="crUpVertical" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Horizontal:</span><input type="range" id="crUpHorizontal" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Rotate (°):</span><input type="range" id="crUpRotate" class="option-slider" min="-45" max="45" step="0.5" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Aspect:</span><input type="range" id="crUpAspect" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Scale (%):</span><input type="range" id="crUpScale" class="option-slider" min="50" max="200" value="100" style="flex:1"></div>
+                    <div style="font-weight:600; font-size:12px; color:var(--text-muted); border-bottom:1px solid var(--border-color); padding-bottom:4px; margin-top:6px;">CALIBRATION</div>
+                    <div class="form-row"><span class="form-label">Shadows Tint:</span><input type="range" id="crCalShadowsTint" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Red Hue / Sat:</span><input type="range" id="crCalRedHue" class="option-slider" min="-100" max="100" value="0" style="flex:1"><input type="range" id="crCalRedSat" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Green Hue / Sat:</span><input type="range" id="crCalGreenHue" class="option-slider" min="-100" max="100" value="0" style="flex:1"><input type="range" id="crCalGreenSat" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
+                    <div class="form-row"><span class="form-label">Blue Hue / Sat:</span><input type="range" id="crCalBlueHue" class="option-slider" min="-100" max="100" value="0" style="flex:1"><input type="range" id="crCalBlueSat" class="option-slider" min="-100" max="100" value="0" style="flex:1"></div>
                 </div>
             </div>
             <div class="modal-footer">
+                <button class="btn btn-secondary" style="margin-right:auto;" onclick="resetCameraRawModal()">Reset All</button>
                 <button class="btn btn-secondary" onclick="closeModal('modalCameraRaw')">Cancel</button>
                 <button class="btn btn-primary" onclick="confirmCameraRaw()">Apply</button>
             </div>
@@ -1696,6 +1794,8 @@
     <script src="ui/transform-inspector.js"></script>
     <script src="ui/psd-conversion-sheet.js"></script>
     <script src="ui/perspective-crop-tool.js"></script>
+    <script src="ui/adjustment-cache.js"></script>
+    <script src="ui/camera-raw-scopes.js"></script>
     <script src="importers/pdf-importer.js"></script>
     <script src="importers/raw-importer.js"></script>
     <script src="psd-reader.js"></script>
@@ -3372,22 +3472,149 @@
             document.getElementById('interactiveCanvasHud').style.display = 'none';
         }
 
-        function confirmCameraRaw() {
-            const settings = {
-                temperature: parseFloat(document.getElementById('crTempVal').value) || 0,
-                tint: parseFloat(document.getElementById('crTintVal').value) || 0,
-                exposure: parseFloat(document.getElementById('crExpVal').value) || 0,
-                contrast: parseFloat(document.getElementById('crContrastVal').value) || 0,
-                highlights: parseFloat(document.getElementById('crHighVal').value) || 0,
-                shadows: parseFloat(document.getElementById('crShadowVal').value) || 0,
-                whites: parseFloat(document.getElementById('crWhiteVal').value) || 0,
-                blacks: parseFloat(document.getElementById('crBlackVal').value) || 0,
-                texture: parseFloat(document.getElementById('crTextureVal').value) || 0,
-                clarity: parseFloat(document.getElementById('crClarityVal').value) || 0,
-                dehaze: parseFloat(document.getElementById('crDehazeVal').value) || 0,
-                vibrance: parseFloat(document.getElementById('crVibVal').value) || 0,
-                saturation: parseFloat(document.getElementById('crSatVal').value) || 0
+        const _crHslState = {
+            hsl_hue: [0, 0, 0, 0, 0, 0, 0, 0],
+            hsl_saturation: [0, 0, 0, 0, 0, 0, 0, 0],
+            hsl_luminance: [0, 0, 0, 0, 0, 0, 0, 0]
+        };
+        let _crScopeMode = 'histogram';
+        let _crScopeTimer = null;
+        const _crAdjCache = typeof AdjustmentCache !== 'undefined' ? AdjustmentCache.createCache({ maxDim: 640 }) : null;
+
+        function switchCameraRawTab(tab) {
+            const panes = { basic: 'crPaneBasic', color: 'crPaneColor', detail: 'crPaneDetail', geometry: 'crPaneGeometry' };
+            for (const [k, id] of Object.entries(panes)) {
+                const el = document.getElementById(id);
+                if (el) el.style.display = k === tab ? 'flex' : 'none';
+            }
+            document.querySelectorAll('#crTabBar [data-cr-tab]').forEach(btn => {
+                const active = btn.getAttribute('data-cr-tab') === tab;
+                btn.className = active ? 'btn btn-primary' : 'btn btn-secondary';
+            });
+        }
+
+        function setCameraRawScopeMode(mode) {
+            _crScopeMode = mode;
+            refreshCameraRawScope();
+        }
+
+        function loadCameraRawHslBand(bandIdx) {
+            const idx = Math.max(0, Math.min(7, parseInt(bandIdx, 10) || 0));
+            const setPair = (s, n, v) => {
+                const se = document.getElementById(s); const ne = document.getElementById(n);
+                if (se) se.value = v; if (ne) ne.value = v;
             };
+            setPair('crHslHue', 'crHslHueVal', _crHslState.hsl_hue[idx]);
+            setPair('crHslSat', 'crHslSatVal', _crHslState.hsl_saturation[idx]);
+            setPair('crHslLum', 'crHslLumVal', _crHslState.hsl_luminance[idx]);
+        }
+
+        function updateCameraRawHsl(field, val, mirrorId) {
+            const idx = Math.max(0, Math.min(7, parseInt(document.getElementById('crHslBandSelect')?.value, 10) || 0));
+            _crHslState[field][idx] = parseFloat(val) || 0;
+            const m = document.getElementById(mirrorId);
+            if (m) m.value = val;
+        }
+
+        function readCameraRawSettings() {
+            const num = (id, def = 0) => {
+                const el = document.getElementById(id);
+                const v = el ? parseFloat(el.value) : def;
+                return Number.isFinite(v) ? v : def;
+            };
+            return {
+                temperature: num('crTempVal'),
+                tint: num('crTintVal'),
+                exposure: num('crExpVal'),
+                contrast: num('crContrastVal'),
+                highlights: num('crHighVal'),
+                shadows: num('crShadowVal'),
+                whites: num('crWhiteVal'),
+                blacks: num('crBlackVal'),
+                texture: num('crTextureVal'),
+                clarity: num('crClarityVal'),
+                dehaze: num('crDehazeVal'),
+                vibrance: num('crVibVal'),
+                saturation: num('crSatVal'),
+                hsl_hue: _crHslState.hsl_hue.slice(),
+                hsl_saturation: _crHslState.hsl_saturation.slice(),
+                hsl_luminance: _crHslState.hsl_luminance.slice(),
+                grade_shadows_hue: num('crGradeShHue', 220),
+                grade_shadows_sat: num('crGradeShSat', 0),
+                grade_midtones_hue: num('crGradeMidHue', 40),
+                grade_midtones_sat: num('crGradeMidSat', 0),
+                grade_highlights_hue: num('crGradeHiHue', 45),
+                grade_highlights_sat: num('crGradeHiSat', 0),
+                sharpening_amount: num('crSharpen', 0),
+                luminance_nr: num('crLumNR', 0),
+                color_nr: num('crColorNR', 0),
+                lens_distortion: num('crDistortion', 0),
+                chromatic_aberration_rb: num('crCA', 0),
+                vignette_amount: num('crVignette', 0),
+                grain_amount: num('crGrain', 0),
+                upright_vertical: num('crUpVertical', 0),
+                upright_horizontal: num('crUpHorizontal', 0),
+                upright_rotate: num('crUpRotate', 0),
+                upright_aspect: num('crUpAspect', 0),
+                upright_scale: num('crUpScale', 100),
+                shadows_tint: num('crCalShadowsTint', 0),
+                red_primary_hue: num('crCalRedHue', 0),
+                red_primary_sat: num('crCalRedSat', 0),
+                green_primary_hue: num('crCalGreenHue', 0),
+                green_primary_sat: num('crCalGreenSat', 0),
+                blue_primary_hue: num('crCalBlueHue', 0),
+                blue_primary_sat: num('crCalBlueSat', 0)
+            };
+        }
+
+        function resetCameraRawModal() {
+            const modal = document.getElementById('modalCameraRaw');
+            if (!modal) return;
+            modal.querySelectorAll('input[type="range"], input[type="number"]').forEach(el => {
+                el.value = el.id === 'crUpScale' ? '100' : (el.defaultValue || '0');
+            });
+            _crHslState.hsl_hue.fill(0);
+            _crHslState.hsl_saturation.fill(0);
+            _crHslState.hsl_luminance.fill(0);
+            refreshCameraRawScope();
+        }
+
+        function scheduleCameraRawScopeRefresh() {
+            clearTimeout(_crScopeTimer);
+            _crScopeTimer = setTimeout(refreshCameraRawScope, 55);
+        }
+
+        async function refreshCameraRawScope() {
+            if (typeof CameraRawScopes === 'undefined' || !_crAdjCache) return;
+            const canvas = document.getElementById('crScopeCanvas');
+            const layer = engine.getActiveLayer();
+            if (!canvas || !layer) return;
+            const proxy = _crAdjCache.getOrBuildProxy(layer, engine.historyIndex);
+            if (!proxy || !proxy.rgba) return;
+            const token = _crAdjCache.beginRequest();
+            let preview = proxy.rgba;
+            const settings = readCameraRawSettings();
+            if (window.compositorRust && typeof window.compositorRust.applyCameraRaw === 'function') {
+                try {
+                    preview = await window.compositorRust.applyCameraRaw(proxy.rgba, settings, null, proxy.width, proxy.height);
+                } catch (_) {}
+            }
+            if (!_crAdjCache.isCurrent(token)) return;
+            if (_crScopeMode === 'waveform') {
+                CameraRawScopes.drawWaveform(canvas, CameraRawScopes.computeWaveform(preview, proxy.width, proxy.height));
+            } else {
+                CameraRawScopes.drawHistogram(canvas, CameraRawScopes.computeHistogram(preview));
+            }
+        }
+
+        function openCameraRawModal() {
+            switchCameraRawTab('basic');
+            openModal('modalCameraRaw');
+            refreshCameraRawScope();
+        }
+
+        function confirmCameraRaw() {
+            const settings = readCameraRawSettings();
             engine.applyCameraRaw(settings);
             closeModal('modalCameraRaw');
         }
@@ -3577,7 +3804,7 @@
                 case 'filter-last':
                     if (!engine.repeatLastFilter()) engine.notifyStatus('No previous filter to repeat.');
                     break;
-                case 'filter-camera-raw': openModal('modalCameraRaw'); break;
+                case 'filter-camera-raw': openCameraRawModal(); break;
                 case 'filter-levels':
                     openModal('modalLevels');
                     renderHistogram();
