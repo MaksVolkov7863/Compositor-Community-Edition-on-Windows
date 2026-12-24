@@ -2,14 +2,20 @@
 //! Provides a fast Rayon saliency backend by default and a `SegmentationBackend` trait
 //! ready for ONNX Runtime / DirectML neural backends (BiRefNet, MODNet).
 
+pub mod depth;
+pub mod guided_matte;
 pub mod models;
+pub mod object_select;
 
 use compositor_render::{feather_mask, grow_mask};
+pub use depth::estimate_depth_map;
+pub use guided_matte::refine_guided_matte;
 pub use models::{
     default_models_dir, delete_vision_model, download_vision_model, find_model_spec,
-    is_onnx_compiled, list_vision_models, resolve_installed_model, VisionModelSpec,
-    VisionModelStatus, VISION_MODEL_CATALOG,
+    is_onnx_compiled, list_vision_models, resolve_installed_depth_model, resolve_installed_model,
+    VisionModelSpec, VisionModelStatus, VISION_MODEL_CATALOG,
 };
+pub use object_select::{select_object_at, ObjectSelectOptions};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -300,13 +306,14 @@ impl SegmentationBackend for OnnxBackend {
         if raw_out.len() != plane || raw_out.iter().any(|v| !v.is_finite()) {
             return Err(VisionError::InvalidInput);
         }
-        for i in 0..plane {
-            let v = (raw_out[i].clamp(0.0, 1.0) * 255.0).round() as u8;
-            let j = i * 4;
-            matte_rgba[j] = v;
-            matte_rgba[j + 1] = v;
-            matte_rgba[j + 2] = v;
-            matte_rgba[j + 3] = 255;
+        for (dst, &val) in matte_rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(raw_out.iter().take(plane))
+        {
+            let v = (val.clamp(0.0, 1.0) * 255.0).round() as u8;
+            *dst = [v, v, v, 255];
         }
         let full_rgba =
             resize_rgba_bilinear(&matte_rgba, self.input_size, self.input_size, width, height);

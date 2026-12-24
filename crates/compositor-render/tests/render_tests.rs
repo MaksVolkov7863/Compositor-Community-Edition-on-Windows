@@ -528,3 +528,87 @@ fn test_stage2_lens_volumetric_brushes_and_warp() {
     apply_mesh_warp(&mut mesh_warped, 24, 24, &grid);
     assert_ne!(mesh_warped, mesh_id);
 }
+
+#[test]
+fn auto_levels_contrast_perspective_crop_and_depth_fog() {
+    use compositor_render::{
+        apply_auto_contrast, apply_auto_levels, apply_volumetric_light,
+        apply_volumetric_light_with_depth, DistortWarp, VolumetricLightSettings,
+    };
+    // 1. Auto Levels & Auto Contrast stretch narrow tonal range to [0, 255]
+    let mut low_contrast = vec![
+        60, 80, 100, 255, // dark
+        120, 140, 160, 255, // mid
+        180, 200, 220, 255, // light
+        0, 0, 0, 0, // transparent (ignored)
+    ];
+    let mut auto_c = low_contrast.clone();
+    let res = apply_auto_levels(&mut low_contrast, 0.0);
+    assert_eq!(res.r_black, 60.0);
+    assert_eq!(res.r_white, 180.0);
+    assert_eq!(low_contrast[0], 0);
+    assert_eq!(low_contrast[8], 255);
+    assert_eq!(low_contrast[15], 0);
+
+    apply_auto_contrast(&mut auto_c, 0.0);
+    assert!(auto_c[8] > 215 && auto_c[9] == 255);
+    assert!(auto_c[0] == 0 && auto_c[1] < 20);
+
+    // 2. Perspective Crop rectifies a colored sub-quad cleanly
+    let (sw, sh) = (32u32, 32u32);
+    let mut src = vec![0u8; (sw * sh * 4) as usize];
+    for y in 0..sh {
+        for x in 0..sw {
+            let o = ((y * sw + x) * 4) as usize;
+            let inside = (8..24).contains(&x) && (8..24).contains(&y);
+            src[o] = if inside { 220 } else { 20 };
+            src[o + 1] = if inside { 100 } else { 20 };
+            src[o + 2] = if inside { 50 } else { 20 };
+            src[o + 3] = 255;
+        }
+    }
+    let quad = [
+        Point::new(8.0, 8.0),
+        Point::new(24.0, 8.0),
+        Point::new(24.0, 24.0),
+        Point::new(8.0, 24.0),
+    ];
+    let (ow, oh) = DistortWarp::perspective_crop_output_size(quad);
+    assert_eq!((ow, oh), (16, 16));
+    let cropped = DistortWarp::perspective_crop_rgba(&src, sw, sh, quad, ow, oh);
+    let mid = ((8 * ow + 8) * 4) as usize;
+    assert_eq!(cropped[mid], 220);
+    assert_eq!(cropped[mid + 1], 100);
+
+    // 3. Volumetric Light with depth map attenuates foreground rays
+    let mut base = vec![20u8; 32 * 32 * 4];
+    for y in 0..32 {
+        for x in 0..32 {
+            let o = (y * 32 + x) * 4;
+            base[o + 3] = 255;
+            if x < 6 && y < 6 {
+                base[o] = 255;
+                base[o + 1] = 255;
+                base[o + 2] = 255;
+            }
+        }
+    }
+    let mut no_depth = base.clone();
+    let mut with_depth = base;
+    let settings = VolumetricLightSettings {
+        light_x: 0.1,
+        light_y: 0.1,
+        exposure: 1.5,
+        threshold: 0.5,
+        depth_fog: 1.0,
+        ..Default::default()
+    };
+    let near_depth = vec![255u8; 32 * 32];
+    apply_volumetric_light(&mut no_depth, 32, 32, &settings);
+    apply_volumetric_light_with_depth(&mut with_depth, 32, 32, &settings, Some(&near_depth));
+    let sample_idx = (16 * 32 + 16) * 4;
+    assert!(
+        with_depth[sample_idx] <= no_depth[sample_idx],
+        "foreground depth should attenuate volumetric shafts"
+    );
+}

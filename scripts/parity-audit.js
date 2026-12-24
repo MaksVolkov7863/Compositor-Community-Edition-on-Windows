@@ -139,7 +139,7 @@ const SUITE_MAPPINGS = {
     'PencilTests': { status: 'rust', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Paper-textured Pencil brush stroke' },
     'PerformanceAuditTests': { status: 'partial', rust: 'crates/compositor-render/tests/raster.rs', desc: '8K document tile & region composite tested; RX 9060 XT timing pending on Windows' },
     'PerformanceBehaviorTests': { status: 'partial', js: 'windows/tests/p4-native-pipeline.test.js', desc: 'Zero-double-render & zero-Base64 verified; live Windows FPS trace pending' },
-    'PerspectiveCropTests': { status: 'partial', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Perspective quad warp implemented; dedicated Perspective Crop UI tool pending' },
+    'PerspectiveCropTests': { status: 'rust+js', js: 'windows/tests/perspective-crop.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Interactive 4-corner Perspective Crop tool + projective homography rectification' },
     'PixelateTests': { status: 'rust+js', js: 'windows/tests/p2-all-27-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Pixelate mosaic filter' },
     'ProgressiveBlurTests': { status: 'rust+js', js: 'windows/tests/p2-all-27-filters.test.js', rust: 'crates/compositor-render/tests/render_tests.rs', desc: 'Progressive gradient blur filter' },
     'ProjectTabLayoutTests': { status: 'js', js: 'windows/tests/project-tab-layout.test.js', desc: 'Multi-document tab layout & opQueue isolation' },

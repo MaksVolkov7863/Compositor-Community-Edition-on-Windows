@@ -71,3 +71,54 @@ fn test_vision_model_catalog_and_resolution() {
     assert!(resolve_installed_model(None, Some(&tmp)).is_none());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_guided_matte_object_select_and_depth_estimation() {
+    use compositor_vision::{
+        estimate_depth_map, refine_guided_matte, select_object_at, ObjectSelectOptions,
+    };
+
+    let (w, h) = (32u32, 32u32);
+    // Dark background with a crisp bright red square in [10..22, 10..22]
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let o = ((y * w + x) * 4) as usize;
+            let fg = (10..22).contains(&x) && (10..22).contains(&y);
+            rgba[o] = if fg { 235 } else { 20 };
+            rgba[o + 1] = if fg { 40 } else { 25 };
+            rgba[o + 2] = if fg { 40 } else { 30 };
+            rgba[o + 3] = 255;
+        }
+    }
+
+    // 1. Guided matte aligns rough oversized mask onto RGB edge
+    let mut rough_mask = vec![0u8; (w * h) as usize];
+    for y in 8..24 {
+        for x in 8..24 {
+            rough_mask[(y * w + x) as usize] = 255;
+        }
+    }
+    let refined = refine_guided_matte(&rgba, &rough_mask, w, h, 3, 0.001).expect("guided matte");
+    assert!(refined[(16 * w + 16) as usize] > 220);
+    assert!(refined[(2 * w + 2) as usize] < 10);
+    // Overshoot outside bright square should be pulled down by RGB guide
+    assert!(refined[(9 * w + 9) as usize] < refined[(16 * w + 16) as usize]);
+
+    // 2. Click-to-select object isolates foreground square without bleeding into background
+    let (obj_mask, provider) =
+        select_object_at(&rgba, w, h, 16, 16, &ObjectSelectOptions::default(), None)
+            .expect("object select");
+    assert!(!provider.is_empty());
+    assert!(obj_mask[(16 * w + 16) as usize] > 200);
+    assert!(obj_mask[0] < 15);
+
+    // 3. Depth estimation returns normalized map with foreground nearer than top corners
+    let (depth, depth_provider) = estimate_depth_map(&rgba, w, h, None).expect("depth map");
+    assert_eq!(depth.len(), (w * h) as usize);
+    assert!(!depth_provider.is_empty());
+    assert!(
+        depth[(16 * w + 16) as usize] > depth[0],
+        "foreground object should be estimated nearer than background corner"
+    );
+}

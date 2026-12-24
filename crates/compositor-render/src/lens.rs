@@ -629,6 +629,9 @@ pub struct VolumetricLightSettings {
     /// Warm/cool RGB tint multiplier
     #[serde(default = "default_vol_tint")]
     pub tint: [f32; 3],
+    /// Optional depth-based fog attenuation (0.0 = off, 1.0 = full foreground occlusion).
+    #[serde(default)]
+    pub depth_fog: f32,
 }
 
 fn default_half() -> f32 {
@@ -667,6 +670,7 @@ impl Default for VolumetricLightSettings {
             threshold: default_vol_threshold(),
             samples: default_samples(),
             tint: default_vol_tint(),
+            depth_fog: 0.0,
         }
     }
 }
@@ -678,12 +682,27 @@ pub fn apply_volumetric_light(
     height: u32,
     settings: &VolumetricLightSettings,
 ) {
+    apply_volumetric_light_with_depth(pixels, width, height, settings, None);
+}
+
+/// Volumetric Light with optional 8-bit `depth_map` (`0 = far`, `255 = near foreground`),
+/// modulating ray occlusion and atmospheric depth fog (matching upstream `DepthModel` integration).
+pub fn apply_volumetric_light_with_depth(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    settings: &VolumetricLightSettings,
+    depth_map: Option<&[u8]>,
+) {
     let w = width as usize;
     let h = height as usize;
     let exp = settings.exposure.clamp(0.0, 3.0);
     if w == 0 || h == 0 || pixels.len() < w * h * 4 || exp < 1e-3 {
         return;
     }
+
+    let valid_depth = depth_map.filter(|d| d.len() >= w * h);
+    let depth_fog = settings.depth_fog.clamp(0.0, 1.0);
 
     let src = pixels.to_vec();
     let lx = settings.light_x * (w - 1) as f32;
@@ -713,6 +732,9 @@ pub fn apply_volumetric_light(
                 let mut acc_r = 0.0f32;
                 let mut acc_g = 0.0f32;
                 let mut acc_b = 0.0f32;
+                let px_depth = valid_depth
+                    .map(|d| f32::from(d[y * w + x]) / 255.0)
+                    .unwrap_or(0.0);
 
                 for _ in 0..samples {
                     sx -= step_x;
@@ -721,8 +743,16 @@ pub fn apply_volumetric_light(
                     let lum =
                         (0.2126 * sample[0] + 0.7152 * sample[1] + 0.0722 * sample[2]) / 255.0;
                     if lum > thresh {
-                        let excess =
+                        let mut excess =
                             ((lum - thresh) / (1.0 - thresh)).clamp(0.0, 1.0) * illum_decay;
+                        if let Some(dmap) = valid_depth {
+                            if depth_fog > 0.0 {
+                                let ix = (sx.round() as isize).clamp(0, w as isize - 1) as usize;
+                                let iy = (sy.round() as isize).clamp(0, h as isize - 1) as usize;
+                                let sd = f32::from(dmap[iy * w + ix]) / 255.0;
+                                excess *= (1.0 - depth_fog * sd * 0.75).clamp(0.1, 1.0);
+                            }
+                        }
                         acc_r += sample[0] * excess;
                         acc_g += sample[1] * excess;
                         acc_b += sample[2] * excess;
@@ -730,7 +760,12 @@ pub fn apply_volumetric_light(
                     illum_decay *= decay;
                 }
 
-                let scale = exp / (samples as f32 * 0.35);
+                let fog_scale = if valid_depth.is_some() && depth_fog > 0.0 {
+                    1.0 - depth_fog * px_depth * 0.55
+                } else {
+                    1.0
+                };
+                let scale = (exp / (samples as f32 * 0.35)) * fog_scale;
                 let base_i = (y * w + x) * 4;
                 row[i] = clamp_u8(src[base_i] as f32 + acc_r * scale * tint[0]);
                 row[i + 1] = clamp_u8(src[base_i + 1] as f32 + acc_g * scale * tint[1]);

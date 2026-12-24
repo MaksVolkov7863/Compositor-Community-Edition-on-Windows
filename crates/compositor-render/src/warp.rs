@@ -273,4 +273,83 @@ impl DistortWarp {
 
         Some(out)
     }
+
+    /// Computes a clean output rectangle `(width, height)` for Perspective Crop from the
+    /// quad's opposite edge lengths `[TL, TR, BR, BL]`.
+    pub fn perspective_crop_output_size(corners: [Point; 4]) -> (u32, u32) {
+        let dist = |a: Point, b: Point| ((b.x - a.x).hypot(b.y - a.y)).round();
+        let top = dist(corners[0], corners[1]);
+        let bottom = dist(corners[3], corners[2]);
+        let left = dist(corners[0], corners[3]);
+        let right = dist(corners[1], corners[2]);
+        let w = top.max(bottom).clamp(1.0, 16384.0) as u32;
+        let h = left.max(right).clamp(1.0, 16384.0) as u32;
+        (w, h)
+    }
+
+    /// Rectifies a perspective quad `[TL, TR, BR, BL]` in `src` into a rectangular RGBA8 buffer
+    /// of `(out_w, out_h)` via projective homography and bilinear sampling.
+    pub fn perspective_crop_rgba(
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        corners: [Point; 4],
+        out_w: u32,
+        out_h: u32,
+    ) -> Vec<u8> {
+        let sw = src_w as usize;
+        let sh = src_h as usize;
+        let dw = out_w as usize;
+        let dh = out_h as usize;
+        let mut out = vec![0u8; dw * dh * 4];
+        if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh * 4 {
+            return out;
+        }
+        if !Self::is_usable(corners) {
+            return out;
+        }
+        let h = Homography::from_unit_square(corners);
+
+        out.par_chunks_exact_mut(dw * 4)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let v = (y as f64 + 0.5) / dh as f64;
+                for x in 0..dw {
+                    let u = (x as f64 + 0.5) / dw as f64;
+                    let mapped = h.map_point(Point::new(u, v));
+                    let sx = mapped.x - 0.5;
+                    let sy = mapped.y - 0.5;
+                    if sx < -0.5 || sy < -0.5 || sx > (sw as f64 - 0.5) || sy > (sh as f64 - 0.5) {
+                        continue;
+                    }
+                    let x0 = (sx.floor() as isize).clamp(0, sw as isize - 1) as usize;
+                    let y0 = (sy.floor() as isize).clamp(0, sh as isize - 1) as usize;
+                    let x1 = (x0 + 1).min(sw - 1);
+                    let y1 = (y0 + 1).min(sh - 1);
+                    let fx = (sx - x0 as f64).clamp(0.0, 1.0);
+                    let fy = (sy - y0 as f64).clamp(0.0, 1.0);
+
+                    let i00 = (y0 * sw + x0) * 4;
+                    let i10 = (y0 * sw + x1) * 4;
+                    let i01 = (y1 * sw + x0) * 4;
+                    let i11 = (y1 * sw + x1) * 4;
+
+                    let w00 = (1.0 - fx) * (1.0 - fy);
+                    let w10 = fx * (1.0 - fy);
+                    let w01 = (1.0 - fx) * fy;
+                    let w11 = fx * fy;
+
+                    let o = x * 4;
+                    for c in 0..4 {
+                        let val = src[i00 + c] as f64 * w00
+                            + src[i10 + c] as f64 * w10
+                            + src[i01 + c] as f64 * w01
+                            + src[i11 + c] as f64 * w11;
+                        row[o + c] = val.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            });
+
+        out
+    }
 }

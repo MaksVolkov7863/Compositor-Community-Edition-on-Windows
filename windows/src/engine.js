@@ -1267,6 +1267,15 @@ class CompositorEngine {
                 zoom: this.viewport ? this.viewport.zoom : 1
             });
         }
+
+        if (this.currentTool === 'perspective-crop' && this.perspectiveCropQuad && typeof PerspectiveCropTool !== 'undefined') {
+            PerspectiveCropTool.drawOverlay(this.overlayCtx, this.perspectiveCropQuad, {
+                zoom: this.viewport ? this.viewport.zoom : 1,
+                activeCorner: this._perspectiveCropCorner ?? -1,
+                width: this.width,
+                height: this.height
+            });
+        }
     }
 
     startMarchingAntsLoop() {
@@ -1441,6 +1450,23 @@ class CompositorEngine {
 
             case 'wand':
                 this.magicWandSelect(docX, docY, this.toolSettings.wand.tolerance, this.toolSettings.wand.contiguous);
+                break;
+
+            case 'object-select':
+                this.selectObjectAt(docX, docY);
+                break;
+
+            case 'perspective-crop':
+                if (typeof PerspectiveCropTool !== 'undefined') {
+                    if (!this.perspectiveCropQuad) {
+                        this.perspectiveCropQuad = PerspectiveCropTool.createQuad(this.width, this.height, 0.1);
+                    }
+                    const zoom = this.viewport ? this.viewport.zoom : 1;
+                    this._perspectiveCropCorner = PerspectiveCropTool.hitTestCorner(
+                        this.perspectiveCropQuad, docX, docY, 16 / Math.max(0.1, zoom)
+                    );
+                    this.renderOverlay();
+                }
                 break;
 
             case 'gradient':
@@ -1626,12 +1652,28 @@ class CompositorEngine {
                     this.updateLassoSelection();
                 }
                 break;
+
+            case 'perspective-crop':
+                if (this.perspectiveCropQuad && this._perspectiveCropCorner >= 0 && this._perspectiveCropCorner < 4) {
+                    this.perspectiveCropQuad[this._perspectiveCropCorner] = {
+                        x: Math.max(0, Math.min(this.width, docX)),
+                        y: Math.max(0, Math.min(this.height, docY))
+                    };
+                    this.renderOverlay();
+                }
+                break;
         }
 
         this.lastPointer = { x: docX, y: docY };
     }
 
     pointerUp() {
+        if (this.currentTool === 'perspective-crop') {
+            this._perspectiveCropCorner = -1;
+            this.isInteracting = false;
+            this.renderOverlay();
+            return;
+        }
         if (this.interactiveSession) {
             this.isInteracting = false;
             this._handleInteractivePointerUp();
@@ -6480,6 +6522,226 @@ class CompositorEngine {
             layers,
             rasterizedWarnings
         };
+    }
+
+    splitChannels(layerIndex = null) {
+        const layer = layerIndex !== null && layerIndex !== undefined
+            ? this.layers[layerIndex]
+            : this.getActiveLayer();
+        if (!layer || !layer.ctx || layer.isGroup) return null;
+        const w = layer.width || (layer.canvas ? layer.canvas.width : 0);
+        const h = layer.height || (layer.canvas ? layer.canvas.height : 0);
+        if (w <= 0 || h <= 0) return null;
+
+        const src = layer.ctx.getImageData(0, 0, w, h).data;
+        const specs = [
+            { name: `${layer.name} (Red)`, ch: 0 },
+            { name: `${layer.name} (Green)`, ch: 1 },
+            { name: `${layer.name} (Blue)`, ch: 2 },
+            { name: `${layer.name} (Alpha)`, ch: 3 }
+        ];
+        const created = [];
+        for (const s of specs) {
+            const chLayer = this.createLayer(s.name, w, h);
+            chLayer.x = layer.x || 0;
+            chLayer.y = layer.y || 0;
+            const img = chLayer.ctx.createImageData(w, h);
+            const dst = img.data;
+            for (let i = 0; i < src.length; i += 4) {
+                const v = src[i + s.ch];
+                dst[i] = v;
+                dst[i + 1] = v;
+                dst[i + 2] = v;
+                dst[i + 3] = 255;
+            }
+            chLayer.ctx.putImageData(img, 0, 0);
+            this.layers.push(chLayer);
+            created.push(chLayer);
+        }
+        this.activeLayerId = created[created.length - 1].id;
+        this.recordHistory('Split Channels');
+        this.render();
+        this.notifyUI();
+        return created;
+    }
+
+    computeAutoLevelsBounds(rgba, clipPercent = 0.1) {
+        const hr = new Uint32Array(256);
+        const hg = new Uint32Array(256);
+        const hb = new Uint32Array(256);
+        const hl = new Uint32Array(256);
+        let total = 0;
+        for (let i = 0; i < rgba.length; i += 4) {
+            if (rgba[i + 3] === 0) continue;
+            hr[rgba[i]]++;
+            hg[rgba[i + 1]]++;
+            hb[rgba[i + 2]]++;
+            const lum = Math.max(0, Math.min(255, Math.round(0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2])));
+            hl[lum]++;
+            total++;
+        }
+        const bounds = (hist) => {
+            if (total === 0) return [0, 255];
+            const clip = Math.floor(total * (Math.max(0, Math.min(49, clipPercent)) / 100));
+            let lo = 0, acc = 0;
+            for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > clip) { lo = i; break; } }
+            let hi = 255, accH = 0;
+            for (let i = 255; i >= 0; i--) { accH += hist[i]; if (accH > clip) { hi = i; break; } }
+            return hi <= lo ? [0, 255] : [lo, hi];
+        };
+        const [rBlack, rWhite] = bounds(hr);
+        const [gBlack, gWhite] = bounds(hg);
+        const [bBlack, bWhite] = bounds(hb);
+        const [lumBlack, lumWhite] = bounds(hl);
+        return { rBlack, rWhite, gBlack, gWhite, bBlack, bWhite, lumBlack, lumWhite };
+    }
+
+    applyAutoLevels(clipPercent = 0.1) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || layer.isGroup) return null;
+        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = img.data;
+        const b = this.computeAutoLevelsBounds(data, clipPercent);
+        const makeLut = (lo, hi) => {
+            const range = Math.max(1, hi - lo);
+            const lut = new Uint8Array(256);
+            for (let i = 0; i < 256; i++) lut[i] = Math.round(Math.max(0, Math.min(1, (i - lo) / range)) * 255);
+            return lut;
+        };
+        const lr = makeLut(b.rBlack, b.rWhite);
+        const lg = makeLut(b.gBlack, b.gWhite);
+        const lb = makeLut(b.bBlack, b.bWhite);
+        const mask = this._activeMaskForLayer ? this._activeMaskForLayer(layer) : null;
+        for (let p = 0, i = 0; i < data.length; p++, i += 4) {
+            if (data[i + 3] === 0) continue;
+            const w = mask ? mask[p] / 255 : 1;
+            if (w <= 0) continue;
+            data[i] = Math.round(data[i] * (1 - w) + lr[data[i]] * w);
+            data[i + 1] = Math.round(data[i + 1] * (1 - w) + lg[data[i + 1]] * w);
+            data[i + 2] = Math.round(data[i + 2] * (1 - w) + lb[data[i + 2]] * w);
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        if (layer.tiles) layer.tiles = null;
+        this.recordHistory('Auto Levels');
+        this.render();
+        this.notifyUI();
+        return b;
+    }
+
+    applyAutoContrast(clipPercent = 0.1) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || layer.isGroup) return null;
+        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const data = img.data;
+        const b = this.computeAutoLevelsBounds(data, clipPercent);
+        const range = Math.max(1, b.lumWhite - b.lumBlack);
+        const lut = new Uint8Array(256);
+        for (let i = 0; i < 256; i++) lut[i] = Math.round(Math.max(0, Math.min(1, (i - b.lumBlack) / range)) * 255);
+        const mask = this._activeMaskForLayer ? this._activeMaskForLayer(layer) : null;
+        for (let p = 0, i = 0; i < data.length; p++, i += 4) {
+            if (data[i + 3] === 0) continue;
+            const w = mask ? mask[p] / 255 : 1;
+            if (w <= 0) continue;
+            data[i] = Math.round(data[i] * (1 - w) + lut[data[i]] * w);
+            data[i + 1] = Math.round(data[i + 1] * (1 - w) + lut[data[i + 1]] * w);
+            data[i + 2] = Math.round(data[i + 2] * (1 - w) + lut[data[i + 2]] * w);
+        }
+        layer.ctx.putImageData(img, 0, 0);
+        if (layer.tiles) layer.tiles = null;
+        this.recordHistory('Auto Contrast');
+        this.render();
+        this.notifyUI();
+        return b;
+    }
+
+    async commitPerspectiveCrop(corners = null) {
+        const quad = corners || this.perspectiveCropQuad;
+        if (!quad || quad.length !== 4 || typeof PerspectiveCropTool === 'undefined' || !PerspectiveCropTool.isConvex(quad)) {
+            return false;
+        }
+        const { width: outW, height: outH } = PerspectiveCropTool.estimateOutputSize(quad);
+        this.render();
+        const flat = this.ctx.getImageData(0, 0, this.width, this.height).data;
+        let outRgba = null;
+        const rust = this._rustBackend ? this._rustBackend() : null;
+        if (rust && typeof rust.perspectiveCrop === 'function') {
+            try {
+                const res = await rust.perspectiveCrop(
+                    flat, this.width, this.height,
+                    quad.map(p => [p.x, p.y]), outW, outH
+                );
+                if (res && res.success && res.rgba) outRgba = res.rgba;
+            } catch (_) {}
+        }
+        if (!outRgba) {
+            outRgba = PerspectiveCropTool.rectifyRgbaJS(flat, this.width, this.height, quad, outW, outH);
+        }
+        this.newCanvas(outW, outH, 'transparent');
+        const layer = this.getActiveLayer();
+        if (layer && layer.ctx) {
+            const img = layer.ctx.createImageData(outW, outH);
+            img.data.set(outRgba);
+            layer.ctx.putImageData(img, 0, 0);
+        }
+        this.perspectiveCropQuad = null;
+        this._perspectiveCropCorner = -1;
+        this.recordHistory('Perspective Crop');
+        this.render();
+        this.renderOverlay();
+        this.notifyUI();
+        return true;
+    }
+
+    cancelPerspectiveCrop() {
+        this.perspectiveCropQuad = null;
+        this._perspectiveCropCorner = -1;
+        this.renderOverlay();
+    }
+
+    async selectObjectAt(docX, docY, options = {}) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || layer.isGroup) return false;
+        const lx = Math.floor(docX - (layer.x || 0));
+        const ly = Math.floor(docY - (layer.y || 0));
+        if (lx < 0 || ly < 0 || lx >= layer.width || ly >= layer.height) return false;
+        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        const rust = this._rustBackend ? this._rustBackend() : null;
+        if (rust && typeof rust.objectSelect === 'function') {
+            const res = await rust.objectSelect(img.data, layer.width, layer.height, lx, ly, options);
+            if (res && res.success && res.mask) {
+                this.lastVisionProvider = res.provider || 'Rust Object Select';
+                this.applyMaskAsSelection(res.mask, layer);
+                this.notifyStatus(`Object selected · ${this.lastVisionProvider}`);
+                return true;
+            }
+        }
+        // Fallback: magic wand tolerance + feather
+        this.magicWandSelect(docX, docY, options.tolerance || 42, true);
+        return true;
+    }
+
+    async refineActiveMaskGuided(radius = 6, eps = 0.002) {
+        const layer = this.getActiveLayer();
+        if (!layer || !layer.ctx || !layer.hasMask || !layer.maskCtx) return false;
+        const rust = this._rustBackend ? this._rustBackend() : null;
+        if (!rust || typeof rust.refineGuidedMatte !== 'function') return false;
+        const rgba = layer.ctx.getImageData(0, 0, layer.width, layer.height).data;
+        const mImg = layer.maskCtx.getImageData(0, 0, layer.width, layer.height);
+        const alpha = new Uint8Array(layer.width * layer.height);
+        for (let i = 0; i < alpha.length; i++) alpha[i] = mImg.data[i * 4 + 3];
+        const res = await rust.refineGuidedMatte(rgba, alpha, layer.width, layer.height, radius, eps);
+        if (!res || !res.success || !res.mask) return false;
+        for (let i = 0; i < res.mask.length; i++) {
+            mImg.data[i * 4] = 255;
+            mImg.data[i * 4 + 1] = 255;
+            mImg.data[i * 4 + 2] = 255;
+            mImg.data[i * 4 + 3] = res.mask[i];
+        }
+        layer.maskCtx.putImageData(mImg, 0, 0);
+        this.recordHistory('Refine Mask (Guided Matte)');
+        this.render();
+        this.notifyUI();
+        return true;
     }
 
     static createHeadless(width = 800, height = 600) {

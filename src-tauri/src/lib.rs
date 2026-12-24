@@ -14,22 +14,25 @@ use compositor_format::{
     DEFAULT_PDF_IMPORT_DPI,
 };
 use compositor_render::{
-    apply_add_noise, apply_bloom_glow, apply_blur_brush, apply_camera_raw, apply_clone_stamp,
-    apply_color_overlay, apply_content_aware_fill, apply_dither, apply_drop_shadow, apply_exposure,
-    apply_fill_opacity, apply_film_grain, apply_gaussian_blur, apply_gradient_map,
-    apply_hue_saturation, apply_inner_glow, apply_inner_shadow, apply_lens_effects, apply_levels,
-    apply_liquify_dab, apply_mesh_warp, apply_motion_blur, apply_outer_glow, apply_pen_stroke,
-    apply_pencil_stroke, apply_pixelate, apply_progressive_blur, apply_reduce_noise,
-    apply_retro_print, apply_rgb_split, apply_scanlines, apply_sharpen, apply_smudge_stroke,
-    apply_spot_healing, apply_stroke, apply_tonal_contrast, apply_vignette, apply_volumetric_light,
-    blend_pixels, blend_with_selection_mask, calculate_trim_rect, invert, magic_wand_select,
-    resize_rgba_bilinear, CameraRawSettings, ColorOverlayEffect, CurvesSettings, DistortWarp,
-    DitherMethod, DitherPalette, GlowEffect, LensEffectsSettings, LiquifyMode, MaskBounds,
-    MeshWarpGrid, ShadowEffect, StrokeEffect, StrokePoint, VolumetricLightSettings,
+    apply_add_noise, apply_auto_contrast, apply_auto_levels, apply_bloom_glow, apply_blur_brush,
+    apply_camera_raw, apply_clone_stamp, apply_color_overlay, apply_content_aware_fill,
+    apply_dither, apply_drop_shadow, apply_exposure, apply_fill_opacity, apply_film_grain,
+    apply_gaussian_blur, apply_gradient_map, apply_hue_saturation, apply_inner_glow,
+    apply_inner_shadow, apply_lens_effects, apply_levels, apply_liquify_dab, apply_mesh_warp,
+    apply_motion_blur, apply_outer_glow, apply_pen_stroke, apply_pencil_stroke, apply_pixelate,
+    apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
+    apply_scanlines, apply_sharpen, apply_smudge_stroke, apply_spot_healing, apply_stroke,
+    apply_tonal_contrast, apply_vignette, apply_volumetric_light,
+    apply_volumetric_light_with_depth, blend_pixels, blend_with_selection_mask,
+    calculate_trim_rect, invert, magic_wand_select, resize_rgba_bilinear, CameraRawSettings,
+    ColorOverlayEffect, CurvesSettings, DistortWarp, DitherMethod, DitherPalette, GlowEffect,
+    LensEffectsSettings, LiquifyMode, MaskBounds, MeshWarpGrid, ShadowEffect, StrokeEffect,
+    StrokePoint, VolumetricLightSettings,
 };
 use compositor_vision::{
-    delete_vision_model, download_vision_model, list_vision_models, remove_background_auto,
-    select_subject_auto, VisionModelStatus, VisionSettings,
+    delete_vision_model, download_vision_model, estimate_depth_map, list_vision_models,
+    refine_guided_matte, remove_background_auto, select_object_at, select_subject_auto,
+    ObjectSelectOptions, VisionModelStatus, VisionSettings,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -1960,6 +1963,14 @@ fn run_pixel_operation(
             spec["outBlack"].as_f64().unwrap_or(0.0) as f32,
             spec["outWhite"].as_f64().unwrap_or(255.0) as f32,
         ),
+        "auto_levels" => {
+            let clip = spec["clipPercent"].as_f64().unwrap_or(0.1) as f32;
+            let _ = apply_auto_levels(&mut pixels, clip);
+        }
+        "auto_contrast" => {
+            let clip = spec["clipPercent"].as_f64().unwrap_or(0.1) as f32;
+            let _ = apply_auto_contrast(&mut pixels, clip);
+        }
         "curves" => {
             let settings: CurvesSettings = serde_json::from_value(spec["settings"].clone())
                 .map_err(|e| format!("Invalid curves settings: {e}"))?;
@@ -2131,7 +2142,20 @@ fn run_pixel_operation(
         "volumetric_light" => {
             let settings: VolumetricLightSettings =
                 serde_json::from_value(spec["settings"].clone()).unwrap_or_default();
-            apply_volumetric_light(&mut pixels, width, height, &settings);
+            if settings.depth_fog > 0.0 {
+                let depth_map = estimate_depth_map(&pixels, width, height, None)
+                    .ok()
+                    .map(|(m, _)| m);
+                apply_volumetric_light_with_depth(
+                    &mut pixels,
+                    width,
+                    height,
+                    &settings,
+                    depth_map.as_deref(),
+                );
+            } else {
+                apply_volumetric_light(&mut pixels, width, height, &settings);
+            }
         }
         "pen_stroke" => {
             let points: Vec<StrokePoint> =
@@ -2752,6 +2776,143 @@ fn image_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult
             path: None,
             error: Some(e.to_string()),
         }),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PerspectiveCropRawHeader {
+    width: u32,
+    height: u32,
+    corners: [[f64; 2]; 4],
+    #[serde(default)]
+    out_width: Option<u32>,
+    #[serde(default)]
+    out_height: Option<u32>,
+}
+
+#[tauri::command]
+fn perspective_crop_raw(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let (hdr, rgba): (PerspectiveCropRawHeader, &[u8]) = unpack_binary_request(&request)?;
+    let pts = [
+        Point::new(hdr.corners[0][0], hdr.corners[0][1]),
+        Point::new(hdr.corners[1][0], hdr.corners[1][1]),
+        Point::new(hdr.corners[2][0], hdr.corners[2][1]),
+        Point::new(hdr.corners[3][0], hdr.corners[3][1]),
+    ];
+    let (auto_w, auto_h) = DistortWarp::perspective_crop_output_size(pts);
+    let out_w = hdr.out_width.unwrap_or(auto_w).clamp(1, 16384);
+    let out_h = hdr.out_height.unwrap_or(auto_h).clamp(1, 16384);
+    let out = DistortWarp::perspective_crop_rgba(rgba, hdr.width, hdr.height, pts, out_w, out_h);
+    pack_binary_response(
+        &serde_json::json!({ "success": true, "width": out_w, "height": out_h }),
+        &out,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ObjectSelectRawHeader {
+    width: u32,
+    height: u32,
+    seed_x: u32,
+    seed_y: u32,
+    #[serde(default)]
+    options: ObjectSelectOptions,
+}
+
+#[tauri::command]
+fn vision_object_select_raw(
+    request: tauri::ipc::Request<'_>,
+    state: State<'_, VisionModelState>,
+) -> Result<tauri::ipc::Response, String> {
+    let (hdr, rgba): (ObjectSelectRawHeader, &[u8]) = unpack_binary_request(&request)?;
+    let preferred = state.active_model_id.lock().ok().and_then(|g| g.clone());
+    match select_object_at(
+        rgba,
+        hdr.width,
+        hdr.height,
+        hdr.seed_x,
+        hdr.seed_y,
+        &hdr.options,
+        preferred.as_deref(),
+    ) {
+        Ok((mask, provider)) => pack_binary_response(
+            &serde_json::json!({ "success": true, "width": hdr.width, "height": hdr.height, "provider": provider }),
+            &mask,
+        ),
+        Err(e) => pack_binary_response(
+            &serde_json::json!({ "success": false, "error": e.to_string() }),
+            &[],
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuidedMatteRawHeader {
+    width: u32,
+    height: u32,
+    #[serde(default = "default_guided_r")]
+    radius: usize,
+    #[serde(default = "default_guided_eps")]
+    eps: f32,
+    mask_len: usize,
+}
+
+fn default_guided_r() -> usize {
+    6
+}
+fn default_guided_eps() -> f32 {
+    0.002
+}
+
+#[tauri::command]
+fn vision_guided_matte_raw(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let (hdr, body): (GuidedMatteRawHeader, &[u8]) = unpack_binary_request(&request)?;
+    let rgba_len = (hdr.width as usize)
+        .saturating_mul(hdr.height as usize)
+        .saturating_mul(4);
+    if body.len() < rgba_len + hdr.mask_len {
+        return Err("Truncated guided matte payload".into());
+    }
+    let rgba = &body[..rgba_len];
+    let mask = &body[rgba_len..rgba_len + hdr.mask_len];
+    match refine_guided_matte(rgba, mask, hdr.width, hdr.height, hdr.radius, hdr.eps) {
+        Ok(refined) => pack_binary_response(
+            &serde_json::json!({ "success": true, "width": hdr.width, "height": hdr.height }),
+            &refined,
+        ),
+        Err(e) => pack_binary_response(
+            &serde_json::json!({ "success": false, "error": e.to_string() }),
+            &[],
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DepthEstimateRawHeader {
+    width: u32,
+    height: u32,
+}
+
+#[tauri::command]
+fn vision_estimate_depth_raw(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let (hdr, rgba): (DepthEstimateRawHeader, &[u8]) = unpack_binary_request(&request)?;
+    match estimate_depth_map(rgba, hdr.width, hdr.height, None) {
+        Ok((depth, provider)) => pack_binary_response(
+            &serde_json::json!({ "success": true, "width": hdr.width, "height": hdr.height, "provider": provider }),
+            &depth,
+        ),
+        Err(e) => pack_binary_response(
+            &serde_json::json!({ "success": false, "error": e.to_string() }),
+            &[],
+        ),
     }
 }
 
@@ -3559,6 +3720,10 @@ pub fn run() {
             vision_download_model,
             vision_delete_model,
             vision_set_active_model,
+            vision_object_select_raw,
+            vision_guided_matte_raw,
+            vision_estimate_depth_raw,
+            perspective_crop_raw,
             psd_inspect,
             psd_decode_layers,
             psd_decode_layers_raw,

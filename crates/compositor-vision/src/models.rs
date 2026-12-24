@@ -46,6 +46,15 @@ pub const VISION_MODEL_CATALOG: &[VisionModelSpec] = &[
         approx_mb: 176,
         input_size: 320,
     },
+    VisionModelSpec {
+        id: "depth-anything-v2-small",
+        name: "Depth Anything V2 Small",
+        description: "Monocular depth estimation for Volumetric Light depth fog (~98 MB, Apache-2.0)",
+        filename: "depth-anything-v2-small.onnx",
+        download_url: "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+        approx_mb: 98,
+        input_size: 518,
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +175,22 @@ pub fn resolve_installed_model(
         }
     }
     None
+}
+
+/// Resolves an installed monocular depth model (`depth-anything-v2-small`) if present.
+pub fn resolve_installed_depth_model(
+    base_dir: Option<&Path>,
+) -> Option<(&'static VisionModelSpec, PathBuf)> {
+    let dir = base_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(default_models_dir);
+    let spec = find_model_spec("depth-anything-v2-small")?;
+    let path = dir.join(spec.filename);
+    if path.is_file() && std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 1024 {
+        Some((spec, path))
+    } else {
+        None
+    }
 }
 
 /// Atomically downloads a model from the catalog into `base_dir` (or `default_models_dir()`)

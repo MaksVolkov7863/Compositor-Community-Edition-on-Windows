@@ -268,6 +268,58 @@
         applyLevels: (rgba, blackPoint, gamma, whitePoint, outBlack, outWhite, mask = null) =>
             invokeRawFilter(rgba, { op: 'levels', blackPoint, gamma, whitePoint, outBlack, outWhite }, mask),
 
+        applyAutoLevels: (rgba, clipPercent = 0.1, mask = null) =>
+            invokeRawFilter(rgba, { op: 'auto_levels', clipPercent }, mask),
+
+        applyAutoContrast: (rgba, clipPercent = 0.1, mask = null) =>
+            invokeRawFilter(rgba, { op: 'auto_contrast', clipPercent }, mask),
+
+        perspectiveCrop: async (rgba, width, height, corners, outWidth = null, outHeight = null) => {
+            const { meta, bytes } = unpackBinaryPacket(await invoke('perspective_crop_raw', packBinaryPacket({
+                width,
+                height,
+                corners,
+                outWidth,
+                outHeight
+            }, toUint8(rgba))));
+            if (meta && meta.success) meta.rgba = new Uint8ClampedArray(bytes);
+            return meta;
+        },
+
+        objectSelect: async (rgba, width, height, seedX, seedY, options = {}) => {
+            const { meta, bytes } = unpackBinaryPacket(await invoke('vision_object_select_raw', packBinaryPacket({
+                width,
+                height,
+                seedX: Math.round(seedX),
+                seedY: Math.round(seedY),
+                options
+            }, toUint8(rgba))));
+            if (meta && meta.success) meta.mask = new Uint8Array(bytes);
+            return meta;
+        },
+
+        refineGuidedMatte: async (rgba, mask, width, height, radius = 6, eps = 0.002) => {
+            const m = toUint8(mask);
+            const { meta, bytes } = unpackBinaryPacket(await invoke('vision_guided_matte_raw', packBinaryPacket({
+                width,
+                height,
+                radius,
+                eps,
+                maskLen: m.length
+            }, toUint8(rgba), m)));
+            if (meta && meta.success) meta.mask = new Uint8Array(bytes);
+            return meta;
+        },
+
+        estimateDepthMap: async (rgba, width, height) => {
+            const { meta, bytes } = unpackBinaryPacket(await invoke('vision_estimate_depth_raw', packBinaryPacket({
+                width,
+                height
+            }, toUint8(rgba))));
+            if (meta && meta.success) meta.depth = new Uint8Array(bytes);
+            return meta;
+        },
+
         applyHueSaturation: (rgba, hueShift, satShift, lightShift, mask = null) =>
             invokeRawFilter(rgba, { op: 'hue_saturation', hueShift, satShift, lightShift }, mask),
 

@@ -57,6 +57,127 @@ pub fn apply_levels(
     });
 }
 
+/// Computed input black/white clip points for Auto Levels / Auto Contrast.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoLevelsResult {
+    pub r_black: f32,
+    pub r_white: f32,
+    pub g_black: f32,
+    pub g_white: f32,
+    pub b_black: f32,
+    pub b_white: f32,
+    pub lum_black: f32,
+    pub lum_white: f32,
+}
+
+fn percentile_bounds(hist: &[u32; 256], total: u32, clip_percent: f32) -> (f32, f32) {
+    if total == 0 {
+        return (0.0, 255.0);
+    }
+    let clip = ((total as f64) * (clip_percent.clamp(0.0, 49.0) as f64 / 100.0)).floor() as u32;
+    let mut low = 0usize;
+    let mut acc = 0u32;
+    for (i, &c) in hist.iter().enumerate() {
+        acc = acc.saturating_add(c);
+        if acc > clip {
+            low = i;
+            break;
+        }
+    }
+    let mut high = 255usize;
+    let mut acc_hi = 0u32;
+    for (i, &c) in hist.iter().enumerate().rev() {
+        acc_hi = acc_hi.saturating_add(c);
+        if acc_hi > clip {
+            high = i;
+            break;
+        }
+    }
+    if high <= low {
+        (0.0, 255.0)
+    } else {
+        (low as f32, high as f32)
+    }
+}
+
+/// Computes per-channel and luminance black/white clip points for Auto Levels / Auto Contrast.
+pub fn compute_auto_levels(pixels: &[u8], clip_percent: f32) -> AutoLevelsResult {
+    let mut hr = [0u32; 256];
+    let mut hg = [0u32; 256];
+    let mut hb = [0u32; 256];
+    let mut hl = [0u32; 256];
+    let mut total = 0u32;
+    for px in pixels.as_chunks::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        hr[px[0] as usize] += 1;
+        hg[px[1] as usize] += 1;
+        hb[px[2] as usize] += 1;
+        let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32)
+            .round()
+            .clamp(0.0, 255.0) as usize;
+        hl[lum] += 1;
+        total += 1;
+    }
+    let (r_black, r_white) = percentile_bounds(&hr, total, clip_percent);
+    let (g_black, g_white) = percentile_bounds(&hg, total, clip_percent);
+    let (b_black, b_white) = percentile_bounds(&hb, total, clip_percent);
+    let (lum_black, lum_white) = percentile_bounds(&hl, total, clip_percent);
+    AutoLevelsResult {
+        r_black,
+        r_white,
+        g_black,
+        g_white,
+        b_black,
+        b_white,
+        lum_black,
+        lum_white,
+    }
+}
+
+fn build_channel_stretch_lut(black: f32, white: f32) -> [u8; 256] {
+    let range = (white - black).max(1.0);
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let norm = ((i as f32 - black) / range).clamp(0.0, 1.0);
+        *slot = (norm * 255.0).round() as u8;
+    }
+    lut
+}
+
+/// Auto Levels (Auto Tone): stretches R, G, and B channels independently using percentile clipping.
+pub fn apply_auto_levels(pixels: &mut [u8], clip_percent: f32) -> AutoLevelsResult {
+    let bounds = compute_auto_levels(pixels, clip_percent);
+    let lut_r = build_channel_stretch_lut(bounds.r_black, bounds.r_white);
+    let lut_g = build_channel_stretch_lut(bounds.g_black, bounds.g_white);
+    let lut_b = build_channel_stretch_lut(bounds.b_black, bounds.b_white);
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
+        px[0] = lut_r[px[0] as usize];
+        px[1] = lut_g[px[1] as usize];
+        px[2] = lut_b[px[2] as usize];
+    });
+    bounds
+}
+
+/// Auto Contrast: stretches all 3 RGB channels uniformly by composite luminance bounds.
+pub fn apply_auto_contrast(pixels: &mut [u8], clip_percent: f32) -> AutoLevelsResult {
+    let bounds = compute_auto_levels(pixels, clip_percent);
+    let lut = build_channel_stretch_lut(bounds.lum_black, bounds.lum_white);
+    pixels.par_chunks_exact_mut(4).for_each(|px| {
+        if px[3] == 0 {
+            return;
+        }
+        px[0] = lut[px[0] as usize];
+        px[1] = lut[px[1] as usize];
+        px[2] = lut[px[2] as usize];
+    });
+    bounds
+}
+
 /// Computes a 256-bin luminance histogram over non-transparent RGBA8 pixels.
 pub fn compute_histogram(pixels: &[u8]) -> [u32; 256] {
     let mut hist = [0u32; 256];

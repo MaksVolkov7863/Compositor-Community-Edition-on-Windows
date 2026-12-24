@@ -63,6 +63,8 @@
                 <div class="menu-item" data-menu="image">Image
                     <div class="dropdown-menu">
                         <div class="dropdown-item" onclick="triggerAction('filter-levels')">Levels…<span class="shortcut">Ctrl+L</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('auto-levels')">Auto Levels<span class="shortcut">Ctrl+Shift+L</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('auto-contrast')">Auto Contrast<span class="shortcut">Ctrl+Alt+Shift+L</span></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-curves')">Curves…<span class="shortcut">Ctrl+M</span></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-huesat')">Hue/Saturation…<span class="shortcut">Ctrl+U</span></div>
                         <div class="dropdown-item" onclick="triggerAction('filter-invert')">Invert<span class="shortcut">Ctrl+I</span></div>
@@ -106,6 +108,7 @@
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('merge-layers')">Merge Down<span class="shortcut">Ctrl+E</span></div>
                         <div class="dropdown-item" onclick="triggerAction('flatten-image')">Flatten Image</div>
+                        <div class="dropdown-item" onclick="triggerAction('split-channels')">Split Channels (R / G / B / A)</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('layer-effects')">Layer Effects…</div>
                         <div class="dropdown-item" onclick="triggerAction('layer-fill-opacity')">Fill Opacity…</div>
@@ -125,6 +128,7 @@
                         <div class="dropdown-item" onclick="triggerAction('select-color-range')">Color Range…</div>
                         <div class="dropdown-item" onclick="triggerAction('select-layer-pixels')">Layer's Pixels</div>
                         <div class="dropdown-item" onclick="triggerAction('select-mask-black')">Mask's Black Areas</div>
+                        <div class="dropdown-item" onclick="triggerAction('refine-mask-guided')">Refine Mask (Guided Matte)</div>
                         <div class="dropdown-item" onclick="triggerAction('vision-models')">Vision AI Models…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('select-feather')">Feather…</div>
@@ -237,8 +241,14 @@
             <button class="tool-btn" data-tool="wand" title="Magic Wand Tool (W)">
                 <svg viewBox="0 0 24 24"><path d="M7.5 5.6L5.6 7.5l10.9 10.9 1.9-1.9L7.5 5.6zm14.2 2.1l-1.4-1.4 1.4-1.4-1.4-1.4-1.4 1.4-1.4-1.4-1.4 1.4 1.4 1.4-1.4 1.4 1.4 1.4 1.4-1.4 1.4 1.4 1.4-1.4z"/></svg>
             </button>
+            <button class="tool-btn" data-tool="object-select" title="Object Selection Tool (Click object)">
+                <svg viewBox="0 0 24 24"><path d="M3 5a2 2 0 0 1 2-2h3v2H5v3H3V5zm13-2h3a2 2 0 0 1 2 2v3h-2V5h-3V3zM5 19h3v2H5a2 2 0 0 1-2-2v-3h2v3zm16-3v3a2 2 0 0 1-2 2h-3v-2h3v-3h2zM12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/></svg>
+            </button>
             <button class="tool-btn" data-tool="crop" title="Crop Tool (C)">
                 <svg viewBox="0 0 24 24"><path d="M7 17V1H5v4H1v2h4v10a2 2 0 0 0 2 2h10v4h2v-4h4v-2H7zm10-4h2V7a2 2 0 0 0-2-2H11v2h6v6z"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="perspective-crop" title="Perspective Crop Tool (Drag 4 corners, Enter to apply)">
+                <svg viewBox="0 0 24 24"><path d="M4 5l16-2-2 18L2 19 4 5zm2.2 1.8L4.7 17.3l11.6 1.5L17.8 5.2 6.2 6.8z"/></svg>
             </button>
             <button class="tool-btn" data-tool="eyedropper" title="Eyedropper Tool (I)">
                 <svg viewBox="0 0 24 24"><path d="M20.7 5.6l-2.3-2.3c-.8-.8-2-.8-2.8 0l-3.2 3.2 5.1 5.1 3.2-3.2c.8-.8.8-2 0-2.8zm-9.4 4.8L4 17.7V20h2.3l7.3-7.3-2.3-2.3z"/></svg>
@@ -588,6 +598,7 @@
                 </div>
             </div>
             <div class="modal-footer">
+                <button class="btn btn-secondary" style="margin-right:auto;" onclick="autoFillLevelsDialog()">Auto</button>
                 <button class="btn btn-secondary" onclick="closeModal('modalLevels')">Cancel</button>
                 <button class="btn btn-primary" onclick="confirmLevels()">Apply</button>
             </div>
@@ -1087,6 +1098,12 @@
                     <span class="form-label">Threshold:</span>
                     <input type="range" id="volThreshSlider" class="option-slider" min="0" max="95" value="55" style="flex:1" oninput="document.getElementById('volThreshVal').value=this.value">
                     <input type="number" id="volThreshVal" class="option-input" value="55" min="0" max="95" style="width:52px" onchange="document.getElementById('volThreshSlider').value=this.value">
+                    <span>%</span>
+                </div>
+                <div class="form-row">
+                    <span class="form-label">Depth Fog:</span>
+                    <input type="range" id="volDepthFogSlider" class="option-slider" min="0" max="100" value="0" style="flex:1" oninput="document.getElementById('volDepthFogVal').value=this.value">
+                    <input type="number" id="volDepthFogVal" class="option-input" value="0" min="0" max="100" style="width:52px" onchange="document.getElementById('volDepthFogSlider').value=this.value">
                     <span>%</span>
                 </div>
             </div>
@@ -1678,6 +1695,7 @@
     <script src="ui/numeric-scrub.js"></script>
     <script src="ui/transform-inspector.js"></script>
     <script src="ui/psd-conversion-sheet.js"></script>
+    <script src="ui/perspective-crop-tool.js"></script>
     <script src="importers/pdf-importer.js"></script>
     <script src="importers/raw-importer.js"></script>
     <script src="psd-reader.js"></script>
@@ -1833,6 +1851,10 @@
             applyToolCursor();
             engine.maskMoveTarget = null;
             engine.currentTool = toolName;
+            if (toolName === 'perspective-crop' && typeof PerspectiveCropTool !== 'undefined') {
+                engine.perspectiveCropQuad = PerspectiveCropTool.createQuad(engine.width, engine.height, 0.1);
+                engine._perspectiveCropCorner = -1;
+            }
             renderToolOptions();
             engine.renderOverlay();
         }
@@ -2690,9 +2712,26 @@
                 lightY: volLightPos.y,
                 exposure: (parseFloat(document.getElementById('volExpVal').value) || 75) / 100,
                 density: (parseFloat(document.getElementById('volDensityVal').value) || 85) / 100,
-                threshold: (parseFloat(document.getElementById('volThreshVal').value) || 55) / 100
+                threshold: (parseFloat(document.getElementById('volThreshVal').value) || 55) / 100,
+                depthFog: (parseFloat(document.getElementById('volDepthFogVal')?.value) || 0) / 100
             });
             closeModal('modalVolumetricLight');
+        }
+
+        function autoFillLevelsDialog() {
+            const layer = engine.getActiveLayer();
+            if (!layer || !layer.ctx) return;
+            const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+            const b = engine.computeAutoLevelsBounds(img.data, 0.1);
+            const setPair = (s, v, val) => {
+                const se = document.getElementById(s);
+                const ve = document.getElementById(v);
+                if (se) se.value = val;
+                if (ve) ve.value = val;
+            };
+            setPair('levelsBlackSlider', 'levelsBlackVal', Math.round(b.lumBlack));
+            setPair('levelsWhiteSlider', 'levelsWhiteVal', Math.round(b.lumWhite));
+            setPair('levelsGammaSlider', 'levelsGammaVal', '1.0');
         }
 
         let liquifyPadBound = false;
@@ -3542,6 +3581,14 @@
                 case 'filter-levels':
                     openModal('modalLevels');
                     renderHistogram();
+                    break;
+                case 'auto-levels': engine.applyAutoLevels(0.1); break;
+                case 'auto-contrast': engine.applyAutoContrast(0.1); break;
+                case 'split-channels': engine.splitChannels(); break;
+                case 'refine-mask-guided':
+                    engine.refineActiveMaskGuided(6, 0.002).then(ok => {
+                        engine.notifyStatus(ok ? 'Refined layer mask with Guided Matte.' : 'Select a layer with a mask first.');
+                    });
                     break;
                 case 'filter-huesat': openModal('modalHueSat'); break;
                 case 'filter-curves': CurvesDialog.open(); break;
@@ -4420,6 +4467,23 @@
                 if (e.key === 'Alt' && engine._distanceMeasurement) {
                     engine._distanceMeasurement = null;
                     engine.renderOverlay();
+                }
+            });
+            window.addEventListener('keydown', (e) => {
+                if (engine.currentTool === 'perspective-crop' && engine.perspectiveCropQuad) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        engine.commitPerspectiveCrop().then(ok => {
+                            if (ok) {
+                                setTool('move');
+                                engine.notifyStatus('Applied Perspective Crop.');
+                            }
+                        });
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        engine.cancelPerspectiveCrop();
+                        setTool('move');
+                    }
                 }
             });
         })();

@@ -31,10 +31,11 @@ pub use effects::{
     ShadowEffect, StrokeEffect,
 };
 pub use filters::{
-    adjust_brightness_contrast, apply_add_noise, apply_bloom_glow, apply_dither, apply_exposure,
-    apply_film_grain, apply_gaussian_blur, apply_gradient_map, apply_hue_saturation, apply_levels,
-    apply_motion_blur, apply_scanlines, apply_sharpen, apply_vignette, compute_histogram, invert,
-    DitherMethod, DitherPalette,
+    adjust_brightness_contrast, apply_add_noise, apply_auto_contrast, apply_auto_levels,
+    apply_bloom_glow, apply_dither, apply_exposure, apply_film_grain, apply_gaussian_blur,
+    apply_gradient_map, apply_hue_saturation, apply_levels, apply_motion_blur, apply_scanlines,
+    apply_sharpen, apply_vignette, compute_auto_levels, compute_histogram, invert,
+    AutoLevelsResult, DitherMethod, DitherPalette,
 };
 pub use filters_v2::{
     apply_black_and_white, apply_color_balance, apply_lens_correction, apply_pixelate,
@@ -43,8 +44,8 @@ pub use filters_v2::{
 };
 pub use lens::{
     apply_anamorphic_flare, apply_bokeh, apply_lens_effects, apply_mist, apply_prism,
-    apply_starburst, apply_volumetric_light, BokehShape, LensEffectsSettings,
-    VolumetricLightSettings,
+    apply_starburst, apply_volumetric_light, apply_volumetric_light_with_depth, BokehShape,
+    LensEffectsSettings, VolumetricLightSettings,
 };
 pub use selection::{
     feather_mask, grow_mask, invert_mask, mask_bounds, rasterize_polygon, select_color_range,
