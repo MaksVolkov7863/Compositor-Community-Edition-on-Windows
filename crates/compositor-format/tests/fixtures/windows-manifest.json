@@ -1,0 +1,97 @@
+{
+  "format": "com.compositor.project",
+  "version": 25,
+  "colorSpace": "sRGB",
+  "documentID": "11111111-2222-4333-8444-555555555555",
+  "width": 32,
+  "height": 24,
+  "dimensions": {
+    "width": 32,
+    "height": 24
+  },
+  "resolution": 72,
+  "activeLayerID": "layer_a",
+  "layers": [
+    {
+      "id": "group",
+      "name": "Group",
+      "isVisible": true,
+      "opacity": 1,
+      "blendMode": "Normal",
+      "transform": {
+        "origin": [
+          0,
+          0
+        ],
+        "size": [
+          32,
+          24
+        ],
+        "x": 0,
+        "y": 0,
+        "width": 32,
+        "height": 24,
+        "rotation": 0,
+        "flipX": false,
+        "flipY": false,
+        "sampling": "High quality"
+      },
+      "isGroup": true
+    },
+    {
+      "id": "layer_a",
+      "name": "Photo",
+      "isVisible": false,
+      "opacity": 0.5,
+      "blendMode": "Normal",
+      "transform": {
+        "origin": [
+          1,
+          2
+        ],
+        "size": [
+          4,
+          4
+        ],
+        "x": 1,
+        "y": 2,
+        "width": 4,
+        "height": 4,
+        "rotation": 0,
+        "flipX": false,
+        "flipY": false,
+        "sampling": "High quality"
+      },
+      "parentID": "group",
+      "maskSourceID": "group",
+      "text": {
+        "content": "Hi",
+        "fontName": "Segoe UI",
+        "fontSize": 48,
+        "red": 0,
+        "green": 0,
+        "blue": 0,
+        "alignment": "Left",
+        "tracking": 0,
+        "leading": 0,
+        "boxSize": null
+      },
+      "effects": {
+        "outerGlow": {
+          "size": 3
+        }
+      },
+      "imageFile": "layer_a.png",
+      "maskFile": "layer_a.mask.png",
+      "maskEnabled": true,
+      "maskLinked": false
+    }
+  ],
+  "guides": [
+    {
+      "id": "99999999-2222-4333-8444-555555555555",
+      "axis": "horizontal",
+      "position": 5
+    }
+  ]
+}

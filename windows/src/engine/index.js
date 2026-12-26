@@ -10,6 +10,7 @@ const { validateOuterGlow, validateInnerGlow, validateColorOverlay } = require('
 const { unitToPixels, pixelsToUnitText } = require('./units');
 const { rasterizePolygon, invertMask, maskBounds, featherMask, growMask } = require('./selection-mask');
 const DocumentOperationQueue = require('./operation-queue');
+const LayerSource = require('./layer-source');
 
 module.exports = {
     createMockCanvas,
@@ -35,5 +36,6 @@ module.exports = {
     maskBounds,
     featherMask,
     growMask,
-    DocumentOperationQueue
+    DocumentOperationQueue,
+    LayerSource
 };

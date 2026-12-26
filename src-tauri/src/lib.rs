@@ -1,5 +1,6 @@
 mod fonts;
 mod raster_ipc;
+mod recovery;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use compositor_core::{BlendMode, Point};
@@ -59,6 +60,172 @@ impl Default for ProjectWatcherState {
     }
 }
 
+/// Holds the window open while the page asks about unsaved documents.
+#[derive(Default)]
+struct CloseGuardState {
+    /// The page is listening for `close-requested`.
+    active: AtomicBool,
+    /// Requests made / requests the page has picked up.
+    requested: std::sync::atomic::AtomicU64,
+    seen: std::sync::atomic::AtomicU64,
+}
+
+impl CloseGuardState {
+    /// Passes a close request to the page. Returns false when nobody is there to answer.
+    fn hold(&self, window: &WebviewWindow) -> bool {
+        if !self.active.load(Ordering::SeqCst) || window.emit("close-requested", ()).is_err() {
+            return false;
+        }
+        let request = self.requested.fetch_add(1, Ordering::SeqCst) + 1;
+        // A page that hangs must not make the window impossible to close
+        let window = window.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let state = window.state::<CloseGuardState>();
+            if state.seen.load(Ordering::SeqCst) >= request
+                || state.requested.load(Ordering::SeqCst) != request
+            {
+                return;
+            }
+            let answer = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Compositor")
+                .set_description(
+                    "Compositor is not responding. Close it anyway? Unsaved changes will be lost.",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            if answer == rfd::MessageDialogResult::Yes {
+                let _ = window.destroy();
+            }
+        });
+        true
+    }
+}
+
+#[tauri::command]
+fn window_guard_close(guard: State<'_, CloseGuardState>) {
+    guard.active.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn window_close_seen(guard: State<'_, CloseGuardState>) {
+    guard
+        .seen
+        .store(guard.requested.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn window_close_confirmed(window: WebviewWindow) -> Result<(), String> {
+    // Everything was saved or knowingly discarded
+    recovery::remove_own();
+    window.destroy().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn recovery_save(
+    id: String,
+    title: String,
+    manifest: CompManifest,
+    assets: HashMap<String, String>,
+    file_path: Option<String>,
+    written_here: Option<bool>,
+) -> FsWriteResult {
+    // Only a file the user chose may be offered for saving again after a crash
+    let origin = recovery::Origin {
+        file: file_path.filter(|p| picked(p)).map(PathBuf::from),
+        written_here: written_here.unwrap_or(false),
+    };
+    let result = decode_assets(assets).and_then(|assets| {
+        recovery::save(&id, &title, &origin, &CompDocument { manifest, assets })
+    });
+    FsWriteResult {
+        success: result.is_ok(),
+        path: None,
+        error: result.err(),
+    }
+}
+
+fn decode_assets(assets: HashMap<String, String>) -> Result<HashMap<String, Vec<u8>>, String> {
+    assets
+        .into_iter()
+        .map(|(name, b64)| {
+            let bytes = BASE64.decode(&b64);
+            bytes
+                .map(|b| (name.clone(), b))
+                .map_err(|e| format!("Invalid base64 for asset {name}: {e}"))
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+struct MacExportResult {
+    success: bool,
+    warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Writes the project as a ZIP with the folder the Mac version opens.
+#[tauri::command(async)]
+fn export_mac_project(
+    file_path: String,
+    name: String,
+    manifest: CompManifest,
+    assets: HashMap<String, String>,
+) -> MacExportResult {
+    let write = || -> Result<Vec<String>, String> {
+        if !picked(&file_path) || !file_path.to_ascii_lowercase().ends_with(".zip") {
+            return Err("Select this file in the application first".into());
+        }
+        let assets = decode_assets(assets)?;
+        let doc = CompDocument { manifest, assets };
+        let (bytes, warnings) =
+            compositor_format::mac_project_zip(&doc, &name).map_err(|e| e.to_string())?;
+        // Whole or not at all: an older export stays until the new one is complete
+        let part = format!("{file_path}.{}.part", std::process::id());
+        let done = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &file_path));
+        if let Err(error) = done {
+            let _ = std::fs::remove_file(&part);
+            return Err(error.to_string());
+        }
+        Ok(warnings)
+    };
+    match write() {
+        Ok(warnings) => MacExportResult {
+            success: true,
+            warnings,
+            error: None,
+        },
+        Err(error) => MacExportResult {
+            success: false,
+            warnings: Vec::new(),
+            error: Some(error),
+        },
+    }
+}
+
+#[tauri::command(async)]
+fn recovery_list() -> Vec<recovery::Item> {
+    recovery::list()
+}
+
+#[tauri::command(async)]
+fn recovery_load(session: String, id: String) -> CompLoadResult {
+    let loaded = recovery::load(&session, &id);
+    if loaded.is_ok() {
+        if let Some(file) = recovery::file_of(&session, &id) {
+            remember_file(file);
+        }
+    }
+    load_result(loaded)
+}
+
+#[tauri::command(async)]
+fn recovery_discard(session: Option<String>, id: String) -> Result<(), String> {
+    recovery::discard(session.as_deref(), &id)
+}
+
 struct MenuCheckItems {
     items: Mutex<HashMap<String, CheckMenuItem<tauri::Wry>>>,
 }
@@ -89,6 +256,9 @@ pub struct FileFilterOption {
 pub struct OpenDialogOptions {
     pub title: Option<String>,
     pub filters: Option<Vec<FileFilterOption>>,
+    /// Choose a folder instead of a file.
+    #[serde(default)]
+    directory: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -214,6 +384,7 @@ fn picked(path: &str) -> bool {
 #[tauri::command]
 fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
     let mut dlg = rfd::FileDialog::new();
+    let directory = options.as_ref().is_some_and(|o| o.directory);
     if let Some(opts) = options {
         if let Some(title) = opts.title {
             dlg = dlg.set_title(title);
@@ -232,9 +403,14 @@ fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
                 &[
                     "comp", "png", "jpg", "jpeg", "webp", "tif", "tiff", "heic", "heif", "psd",
                     "psb", "pdf", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "bmp",
+                    "zip", "json",
                 ],
             )
-            .add_filter("Compositor Projects (*.comp)", &["comp"])
+            // A project from a Mac is a folder; Windows lets you pick the manifest.json inside it
+            .add_filter(
+                "Compositor Projects (*.comp, zipped *.comp, manifest.json)",
+                &["comp", "zip", "json"],
+            )
             .add_filter(
                 "Images & Documents (PNG, JPEG, WebP, TIFF, PSD, PDF, RAW)",
                 &[
@@ -244,7 +420,12 @@ fn dialog_open_file(options: Option<OpenDialogOptions>) -> OpenDialogResult {
             );
     }
 
-    match dlg.pick_file() {
+    let picked = if directory {
+        dlg.pick_folder()
+    } else {
+        dlg.pick_file()
+    };
+    match picked {
         Some(path) => OpenDialogResult {
             canceled: false,
             file_paths: vec![remember_file(path)],
@@ -845,6 +1026,9 @@ pub struct CompLoadResult {
     pub manifest: Option<CompManifest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<HashMap<String, String>>,
+    /// The project's name if it is a Mac's folder, plain or in a ZIP. It can't be saved back there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_folder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -857,10 +1041,56 @@ fn comp_load(file_path: String) -> CompLoadResult {
             success: false,
             manifest: None,
             assets: None,
+            mac_folder: None,
             error: Some("Select this file in the application first".into()),
         };
     }
-    match CompPackage::load(&file_path) {
+    let mut mac_folder = None;
+    let result = load_project(std::path::Path::new(&file_path)).map(|(doc, name)| {
+        mac_folder = name;
+        doc
+    });
+    CompLoadResult {
+        mac_folder,
+        ..load_result(result)
+    }
+}
+
+fn load_project(path: &std::path::Path) -> Result<(CompDocument, Option<String>), String> {
+    let name_of = |p: &std::path::Path| {
+        p.file_name()
+            .map_or_else(|| "Project".into(), |n| n.to_string_lossy().into_owned())
+    };
+    let is = |ext: &str| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    };
+    let folder = if path.is_dir() {
+        Some(path)
+    } else if is("json") {
+        // The part of such a folder that a file dialog can choose
+        if !name_of(path).eq_ignore_ascii_case("manifest.json") {
+            return Err("This file is not a Compositor project".into());
+        }
+        path.parent()
+    } else {
+        None
+    };
+    let result = if let Some(folder) = folder {
+        CompPackage::load(folder).map(|doc| (doc, Some(name_of(folder))))
+    } else if is("zip") {
+        std::fs::read(path)
+            .map_err(Into::into)
+            .and_then(|bytes| CompPackage::load_packed_folder(&bytes))
+            .map(|(doc, name)| (doc, name.or_else(|| Some(name_of(path)))))
+    } else {
+        CompPackage::load(path).map(|doc| (doc, None))
+    };
+    result.map_err(|e| e.to_string())
+}
+
+fn load_result(result: Result<CompDocument, String>) -> CompLoadResult {
+    match result {
         Ok(doc) => {
             let assets = doc
                 .assets
@@ -871,6 +1101,7 @@ fn comp_load(file_path: String) -> CompLoadResult {
                 success: true,
                 manifest: Some(doc.manifest),
                 assets: Some(assets),
+                mac_folder: None,
                 error: None,
             }
         }
@@ -878,7 +1109,8 @@ fn comp_load(file_path: String) -> CompLoadResult {
             success: false,
             manifest: None,
             assets: None,
-            error: Some(e.to_string()),
+            mac_folder: None,
+            error: Some(e),
         },
     }
 }
@@ -896,6 +1128,15 @@ fn comp_save(
             success: false,
             path: None,
             error: Some("Select this file in the application first".into()),
+        };
+    }
+    if std::path::Path::new(&file_path).is_dir() {
+        return FsWriteResult {
+            success: false,
+            path: None,
+            error: Some(
+                "There is a project folder from a Mac with this name. Choose another name".into(),
+            ),
         };
     }
     let is_watched = watcher_state
@@ -1887,7 +2128,16 @@ fn run_pixel_operation(
                 if op == "healing" {
                     apply_spot_healing(&mut pixels, width, height, x, y, radius);
                 } else {
-                    apply_blur_brush(&mut pixels, width, height, x, y, radius, number("strength"));
+                    compositor_render::apply_blur_brush_reaching(
+                        &mut pixels,
+                        width,
+                        height,
+                        x,
+                        y,
+                        radius,
+                        number("strength"),
+                        number("reach").max(1.0) as usize,
+                    );
                 }
             }
         }
@@ -2259,7 +2509,7 @@ fn run_pixel_operation(
         "rim_light" => {
             let color: [u8; 3] =
                 serde_json::from_value(spec["color"].clone()).unwrap_or([255, 240, 220]);
-            compositor_render::apply_rim_light(
+            compositor_render::apply_rim_light_scaled(
                 &mut pixels,
                 width,
                 height,
@@ -2267,6 +2517,7 @@ fn run_pixel_operation(
                 spec["widthPx"].as_f64().unwrap_or(8.0) as f32,
                 spec["intensity"].as_f64().unwrap_or(65.0) as f32,
                 color,
+                spec["scale"].as_f64().unwrap_or(1.0) as f32,
             );
         }
         "lens_correction" => {
@@ -2330,6 +2581,7 @@ fn build_app_menu(
         &[
             &item("new-canvas", "New Canvas…", Some("CmdOrCtrl+N"))?,
             &item("open-file", "Open…", Some("CmdOrCtrl+O"))?,
+            &item("open-mac-folder", "Open Mac Project Folder…", None)?,
             &item("import-image", "Import Image…", None)?,
             &item("import-movie", "Import Movie…", None)?,
             &PredefinedMenuItem::separator(app)?,
@@ -2343,6 +2595,7 @@ fn build_app_menu(
             &item("export-tiff", "Export TIFF…", None)?,
             &item("export-pdf-cmyk", "Export PDF (CMYK)…", None)?,
             &item("export-psd", "Export PSD (Multi-Layer)…", None)?,
+            &item("export-mac", "Export for Mac…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?,
             &PredefinedMenuItem::quit(app, Some("Exit"))?,
@@ -3839,6 +4092,7 @@ fn cmyk_export_raw(request: tauri::ipc::Request<'_>) -> Result<ExportTiffResult,
 pub fn run() {
     tauri::Builder::default()
         .manage(ProjectWatcherState::default())
+        .manage(CloseGuardState::default())
         .manage(MenuCheckItems::default())
         .manage(VisionModelState::default())
         .manage(RawQueueState::default())
@@ -3903,7 +4157,7 @@ pub fn run() {
                             }
                         }
                     }
-                    tauri::WindowEvent::CloseRequested { .. } => {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         if let Ok(mut st) = state_clone.lock() {
                             if !win_clone.is_minimized().unwrap_or(false) {
                                 if let Ok(is_max) = win_clone.is_maximized() {
@@ -3925,6 +4179,9 @@ pub fn run() {
                                 }
                             }
                             save_window_state(&st);
+                        }
+                        if win_clone.state::<CloseGuardState>().hold(&win_clone) {
+                            api.prevent_close();
                         }
                     }
                     _ => {}
@@ -3961,6 +4218,14 @@ pub fn run() {
             window_minimize,
             window_maximize,
             window_close,
+            window_guard_close,
+            window_close_seen,
+            window_close_confirmed,
+            export_mac_project,
+            recovery_save,
+            recovery_list,
+            recovery_load,
+            recovery_discard,
             dialog_open_file,
             dialog_save_file,
             check_for_updates,

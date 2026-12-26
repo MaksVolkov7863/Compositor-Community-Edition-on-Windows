@@ -28,7 +28,8 @@ const {
     maskBounds,
     featherMask,
     growMask,
-    DocumentOperationQueue
+    DocumentOperationQueue,
+    LayerSource
 } = loadEngineSubmodules();
 
 // The renderer runs with contextIsolation and without nodeIntegration, so there is no
@@ -89,6 +90,65 @@ function snapshotTiles(canvas, previous) {
         }
     }
     return tiles;
+}
+
+// A step only stores a source that still matches its tiles; unchanged tiles need no new check
+function currentSource(canvas, source, tiles, priorTiles, priorSource, createCanvas) {
+    if (!source || !canvas) return null;
+    if (source === priorSource && tiles.length === priorTiles.length &&
+        tiles.every((tile, i) => tile === priorTiles[i])) return source;
+    const valid = LayerSource.valid(canvas, source);
+    // Edited on the canvas: the changed pixels move into the original, the rest of it stays
+    return valid || (LayerSource.same(source, priorSource)
+        ? LayerSource.carry(canvas, source, priorTiles, tiles, createCanvas) : null);
+}
+
+// Frames' pixel arrays and sources are replaced, never written into, so steps share them
+function cloneGif(gif) {
+    if (!gif) return gif;
+    const { frames = [], ...rest } = gif;
+    return { ...cloneHistoryValue(rest), frames: frames.map(frame => ({ ...frame })) };
+}
+
+// Where a pixel operation runs: on the layer as displayed, or on its larger original
+const NEEDS_EVEN_SCALE = Symbol('needs even scale');
+
+function pixelGrid(layer, source) {
+    const width = source ? source.width : layer.width, height = source ? source.height : layer.height;
+    const sx = width / layer.width, sy = height / layer.height;
+    return {
+        width, height,
+        isOriginal: !!source,
+        scale: source ? Math.sqrt(sx * sy) : 1,
+        // A length given in displayed pixels, at most `max` of them. On an unevenly stretched
+        // original a round brush would become an oval, so that is evened out first.
+        length(value, max = Infinity) {
+            if (source && Math.abs(sx / sy - 1) > 0.02) throw NEEDS_EVEN_SCALE;
+            return Math.min(value, max) * this.scale;
+        },
+        steps(value, max) { return source ? Math.max(1, Math.round(this.length(value, max))) : value; },
+        x: value => value * sx,
+        y: value => value * sy,
+        points: list => source ? list.map(p => ({ ...p, x: p.x * sx, y: p.y * sy })) : list,
+        // A selection mask of the layer's displayed size, for `area` of this grid
+        mask(mask, area = { x: 0, y: 0, width, height }) {
+            if (!mask || !source) return mask;
+            const out = new Uint8Array(area.width * area.height);
+            const w = layer.width, h = layer.height;
+            for (let y = 0; y < area.height; y++) {
+                const v = Math.max(0, Math.min(h - 1, (area.y + y + 0.5) / sy - 0.5));
+                const y0 = Math.floor(v), ty = v - y0, r0 = y0 * w, r1 = Math.min(h - 1, y0 + 1) * w;
+                for (let x = 0; x < area.width; x++) {
+                    const u = Math.max(0, Math.min(w - 1, (area.x + x + 0.5) / sx - 0.5));
+                    const x0 = Math.floor(u), tx = u - x0, x1 = Math.min(w - 1, x0 + 1);
+                    out[y * area.width + x] = Math.round(
+                        (mask[r0 + x0] * (1 - tx) + mask[r0 + x1] * tx) * (1 - ty) +
+                        (mask[r1 + x0] * (1 - tx) + mask[r1 + x1] * tx) * ty);
+                }
+            }
+            return out;
+        }
+    };
 }
 
 function restoreTiles(canvas, tiles) {
@@ -284,6 +344,7 @@ class CompositorEngine {
         if (!active) return null;
         const dup = this.createLayer(active.name + ' copy', active.width, active.height);
         dup.ctx.drawImage(active.canvas, 0, 0);
+        dup.pixelSource = active.pixelSource || null;
         dup.opacity = active.opacity;
         dup.blendMode = active.blendMode;
         dup.x = active.x;
@@ -307,7 +368,8 @@ class CompositorEngine {
                 activeFrame: active.gif.activeFrame || 0,
                 frames: (active.gif.frames || []).map(f => ({
                     delayMs: f.delayMs,
-                    rgba: new Uint8ClampedArray(f.rgba)
+                    rgba: f.rgba,
+                    source: f.source
                 }))
             };
         }
@@ -318,6 +380,7 @@ class CompositorEngine {
             dup.maskPlacement = cloneHistoryValue(active.maskPlacement);
             dup.maskCtx.clearRect(0, 0, dup.width, dup.height);
             dup.maskCtx.drawImage(active.maskCanvas, 0, 0);
+            dup.maskPixelSource = active.maskPixelSource || null;
             dup.maskEnabled = active.maskEnabled;
         }
 
@@ -535,11 +598,11 @@ class CompositorEngine {
         if (this.selection && layer && !layer.isGroup && layer.ctx) {
             const mask = this._activeMaskForLayer(layer);
             if (mask) {
-                const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-                const d = img.data;
+                const { data: d, at, apply } = this._pixelsToEdit(layer);
+                const selected = at.mask(mask);
                 let changed = false;
-                for (let i = 0; i < mask.length; i++) {
-                    const m = mask[i];
+                for (let i = 0; i < selected.length; i++) {
+                    const m = selected[i];
                     if (m === 0) continue;
                     const p = i * 4;
                     if (d[p + 3] === 0) continue;
@@ -551,7 +614,7 @@ class CompositorEngine {
                     changed = true;
                 }
                 if (changed) {
-                    layer.ctx.putImageData(img, 0, 0);
+                    apply();
                     this.recordHistory('Clear Selection');
                     this.render();
                     this.notifyUI();
@@ -639,6 +702,13 @@ class CompositorEngine {
             return { canvas: dstCanvas, ctx: dstCtx };
         };
 
+        const rotateSource = (canvas, source) => {
+            const valid = LayerSource.valid(canvas, source);
+            if (!valid || (valid.width === canvas.width && valid.height === canvas.height)) return null;
+            const { canvas: image } = rotateSurface(LayerSource.imageOf(valid));
+            return { image, width: image.width, height: image.height, png: null, keepExact: false };
+        };
+
         const mapRect = (x, y, w, h) => clockwise
             ? { x: oldH - (y + h), y: x, width: h, height: w }
             : { x: y, y: oldW - (x + w), width: h, height: w };
@@ -647,14 +717,18 @@ class CompositorEngine {
             if (layer.isGroup) continue;
             const mapped = mapRect(layer.x, layer.y, layer.width, layer.height);
             if (layer.canvas) {
+                const source = rotateSource(layer.canvas, layer.pixelSource);
                 const rot = rotateSurface(layer.canvas);
                 layer.canvas = rot.canvas;
                 layer.ctx = rot.ctx;
+                layer.pixelSource = LayerSource.restored(rot.canvas, source);
             }
             if (layer.hasMask && layer.maskCanvas) {
+                const source = rotateSource(layer.maskCanvas, layer.maskPixelSource);
                 const rotMask = rotateSurface(layer.maskCanvas);
                 layer.maskCanvas = rotMask.canvas;
                 layer.maskCtx = rotMask.ctx;
+                layer.maskPixelSource = LayerSource.restored(rotMask.canvas, source);
                 if (layer.maskPlacement) {
                     const mp = layer.maskPlacement;
                     const mx = mp.origin?.[0] ?? mp.x ?? layer.x;
@@ -1037,6 +1111,23 @@ class CompositorEngine {
             this.ctx.translate(-cx, -cy);
 
             const surface = this.maskedSurface(layer);
+            // Layer Effects: Drop Shadow. The canvas doesn't turn it with the layer, so that is done here.
+            const ds = layer.effects?.dropShadow;
+            if (ds && ds.enabled !== false && (ds.opacity ?? 0.75) > 0) {
+                const light = (Number.isFinite(ds.angle) ? ds.angle : 90) * Math.PI / 180;
+                const turn = (layer.rotation || 0) * Math.PI / 180;
+                const dx = -Math.cos(light) * (ds.distance || 0) * (layer.flipX ? -1 : 1);
+                const dy = Math.sin(light) * (ds.distance || 0) * (layer.flipY ? -1 : 1);
+                const [r, g, b] = [ds.red, ds.green, ds.blue].map(v => Math.round((v || 0) * 255));
+                this.ctx.save();
+                this.ctx.shadowColor = `rgba(${r}, ${g}, ${b}, ${ds.opacity ?? 0.75})`;
+                this.ctx.shadowBlur = ds.blur || 0;
+                this.ctx.shadowOffsetX = dx * Math.cos(turn) - dy * Math.sin(turn);
+                this.ctx.shadowOffsetY = dx * Math.sin(turn) + dy * Math.cos(turn);
+                this.ctx.drawImage(surface, layer.x, layer.y);
+                this.ctx.restore();
+            }
+
             // Layer Effects: Outer Glow
             if (layer.effects && layer.effects.outerGlow && layer.effects.outerGlow.enabled !== false) {
                 const og = layer.effects.outerGlow;
@@ -1651,7 +1742,7 @@ class CompositorEngine {
         const started = this._applyRustPixelOp(
             layer,
             label,
-            (rust, px) => rust.paintBrush(px, layer.width, layer.height, brushSpec, mask),
+            (rust, px, _, at) => this._paintStroke(rust, px, at, brushSpec, mask),
             {
                 targetMask: stroke.targetMask,
                 onApplied: () => {
@@ -1677,7 +1768,32 @@ class CompositorEngine {
         return started;
     }
 
+    // On a large original only the square around the stroke travels to Rust and back
+    async _paintStroke(rust, px, at, spec, mask) {
+        if (!at.isOriginal) return rust.paintBrush(px, at.width, at.height, spec, mask);
+        const radius = at.length(spec.radius);
+        const points = spec.points.map(([x, y, ...rest]) => [at.x(x), at.y(y), ...rest]);
+        const pad = Math.ceil(radius) + 2;
+        const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+        const least = list => list.reduce((a, b) => Math.min(a, b)), most = list => list.reduce((a, b) => Math.max(a, b));
+        const x = Math.max(0, Math.floor(least(xs)) - pad), y = Math.max(0, Math.floor(least(ys)) - pad);
+        const width = Math.min(at.width, Math.ceil(most(xs)) + pad) - x;
+        const height = Math.min(at.height, Math.ceil(most(ys)) + pad) - y;
+        if (width <= 0 || height <= 0) return px;
+        const patch = new Uint8ClampedArray(width * height * 4);
+        const row = i => ((y + i) * at.width + x) * 4;
+        for (let i = 0; i < height; i++) patch.set(px.subarray(row(i), row(i) + width * 4), i * width * 4);
+        const out = await rust.paintBrush(patch, width, height, {
+            ...spec, radius, points: points.map(([a, b, ...rest]) => [a - x, b - y, ...rest])
+        }, at.mask(mask, { x, y, width, height }));
+        if (out?.length !== patch.length) throw new Error('Invalid brush output');
+        for (let i = 0; i < height; i++) px.set(out.subarray(i * width * 4, (i + 1) * width * 4), row(i));
+        return px;
+    }
+
     pointerCancel() {
+        this._recordBlurStroke();
+        this._endCloneStroke();
         this._nativeBrushStroke = null;
         this._activeStrokePoints = null;
         this.isInteracting = false;
@@ -1751,10 +1867,11 @@ class CompositorEngine {
 
             case 'clone':
                 if (alt) {
-                    this.samplePoint = { x: docX, y: docY };
+                    this.setCloneSource(docX, docY);
                     this.notifyStatus(`Clone source set to (${Math.round(docX)}, ${Math.round(docY)})`);
-                } else if (this.samplePoint && activeLayer) {
-                    this.applyCloneStamp(docX, docY);
+                } else if (this.samplePoint && activeLayer && !activeLayer.isGroup) {
+                    this._cloneStroke = this._beginCloneStroke(activeLayer, docX, docY);
+                    this._cloneTo(this._cloneStroke, docX, docY);
                 } else {
                     this.notifyStatus('Hold Alt and click to set Clone Stamp source first.');
                 }
@@ -1956,10 +2073,7 @@ class CompositorEngine {
                 return;
 
             case 'clone':
-                if (this.samplePoint && activeLayer) {
-                    this.applyCloneStamp(docX, docY);
-                    this.render();
-                }
+                if (this._cloneStroke) this._cloneTo(this._cloneStroke, docX, docY);
                 break;
 
             case 'heal':
@@ -2043,6 +2157,9 @@ class CompositorEngine {
     }
 
     pointerUp() {
+        // First, so that switching tools mid-stroke can't leave it without an undo step
+        this._recordBlurStroke();
+        this._endCloneStroke();
         if (this.currentTool === 'perspective-crop') {
             this._perspectiveCropCorner = -1;
             this.isInteracting = false;
@@ -2070,11 +2187,13 @@ class CompositorEngine {
                 this.recordHistory(this.currentTool.toUpperCase() + ' stroke');
                 break;
             case 'clone':
-                this.recordHistory('CLONE stroke');
+                // Recorded by _endCloneStroke above
                 break;
             case 'heal':
+                // applySpotHealing records its own history step when applied
+                break;
             case 'blur':
-                // applySpotHealing / applyBlurBrush record their own history steps when applied
+                // Recorded by _recordBlurStroke above
                 break;
 
             case 'pen':
@@ -2210,24 +2329,67 @@ class CompositorEngine {
         }
     }
 
-    applyCloneStamp(docX, docY) {
-        const layer = this.getActiveLayer();
-        if (!layer || !this.samplePoint) return;
-        const offset = { x: docX - this.samplePoint.x, y: docY - this.samplePoint.y };
+    // Clone Stamp copies the layer's own pixels, as they were when the stroke began, from a fixed
+    // offset. Aligned strokes keep the first one's offset, others start at the source point again.
+    _beginCloneStroke(layer, x, y) {
+        const offset = (this.cloneSettings.aligned && this.cloneOffset) ||
+            { x: Math.round(x - this.samplePoint.x), y: Math.round(y - this.samplePoint.y) };
+        this.cloneOffset = offset;
+        const stroke = this._newStroke(layer, { keepBefore: true });
+        Object.assign(stroke, {
+            offset, x, y, radius: (this.toolSettings.cloneStamp?.size || this.toolSettings.brush.size) / 2,
+            mask: this._activeMaskForLayer(layer)
+        });
+        return stroke;
+    }
 
-        const tempCanvas = this.createCanvas(this.width, this.height);
-        tempCanvas.width = this.width;
-        tempCanvas.height = this.height;
-        const tempCtx = tempCanvas.getContext('2d');
-        tempCtx.drawImage(this.canvas, 0, 0);
+    // Stamps along the line from the stroke's last point to this one
+    _cloneTo(stroke, docX, docY) {
+        const { layer, offset, radius, mask } = stroke;
+        const x0 = stroke.x - layer.x, y0 = stroke.y - layer.y, x1 = docX - layer.x, y1 = docY - layer.y;
+        stroke.x = docX;
+        stroke.y = docY;
+        this._inOrder(layer, 'Clone Stamp', () => {
+            const patches = this._strokePatches(stroke);
+            if (!patches) return;
+            const { sx, sy } = patches, scale = Math.sqrt(sx * sy);
+            const area = patches.clip((Math.min(x0, x1) - radius) * sx - 1, (Math.min(y0, y1) - radius) * sy - 1,
+                (Math.max(x0, x1) + radius) * sx + 1, (Math.max(y0, y1) + radius) * sy + 1);
+            if (!area) return;
+            const image = patches.read(area), to = image.data;
+            const from = patches.before({
+                ...area, x: area.x - Math.round(offset.x * sx), y: area.y - Math.round(offset.y * sy)
+            }).data;
+            const selected = pixelGrid(layer, patches.isOriginal ? patches : null).mask(mask, area);
+            const stride = patches.isOriginal ? area.width : layer.width;
+            const start = patches.isOriginal ? 0 : area.y * stride + area.x;
+            const dx = x1 - x0, dy = y1 - y0, length = dx * dx + dy * dy;
+            for (let py = 0; py < area.height; py++) {
+                const v = (area.y + py + 0.5) / sy;
+                for (let px = 0; px < area.width; px++) {
+                    const u = (area.x + px + 0.5) / sx;
+                    const t = length ? Math.max(0, Math.min(1, ((u - x0) * dx + (v - y0) * dy) / length)) : 0;
+                    let a = (radius - Math.hypot(u - x0 - dx * t, v - y0 - dy * t)) * scale + 0.5;
+                    if (a <= 0) continue;
+                    const i = (py * area.width + px) * 4;
+                    a = Math.min(1, a) * from[i + 3] / 255;
+                    if (selected) a *= selected[start + py * stride + px] / 255;
+                    if (a <= 0) continue;
+                    const under = to[i + 3] / 255 * (1 - a), sum = a + under;
+                    for (let c = 0; c < 3; c++) to[i + c] = (from[i + c] * a + to[i + c] * under) / sum;
+                    to[i + 3] = sum * 255;
+                }
+            }
+            patches.write(area, image);
+            stroke.changed = true;
+            this.render();
+        });
+    }
 
-        const radius = (this.toolSettings.cloneStamp?.size || this.toolSettings.brush.size) / 2;
-        layer.ctx.save();
-        layer.ctx.beginPath();
-        layer.ctx.arc(docX - layer.x, docY - layer.y, radius, 0, Math.PI * 2);
-        layer.ctx.clip();
-        layer.ctx.drawImage(tempCanvas, offset.x, offset.y);
-        layer.ctx.restore();
+    _endCloneStroke() {
+        const stroke = this._cloneStroke;
+        this._cloneStroke = null;
+        if (stroke) this._endStroke(stroke, 'Clone Stamp');
     }
 
     applyGradient(x0, y0, x1, y1) {
@@ -2248,8 +2410,12 @@ class CompositorEngine {
                 to: [toRgb.r | 0, toRgb.g | 0, toRgb.b | 0],
                 radial: this.toolSettings.gradient?.type === 'radial'
             };
-            if (this._applyRustPixelOp(layer, 'Gradient', (r, px) =>
-                r.paintGradient(px, layer.width, layer.height, gradientSpec, mask)
+            if (this._applyRustPixelOp(layer, 'Gradient', (r, px, _, at) =>
+                r.paintGradient(px, at.width, at.height, {
+                    ...gradientSpec,
+                    start: [at.x(lx0), at.y(ly0)],
+                    end: [at.x(lx1), at.y(ly1)]
+                }, at.mask(mask))
             )) return;
         }
 
@@ -2308,34 +2474,35 @@ class CompositorEngine {
     drawShape(x0, y0, x1, y1) {
         const layer = this.getActiveLayer();
         if (!layer) return;
-        const ctx = layer.ctx;
         const s = this.toolSettings.shape;
 
         const x = Math.min(x0, x1) - layer.x;
         const y = Math.min(y0, y1) - layer.y;
         const w = Math.abs(x1 - x0);
         const h = Math.abs(y1 - y0);
+        const lineWidth = Math.max(1, s.strokeWidth || 2);
+        const pad = lineWidth + 2;
 
-        ctx.save();
-        ctx.fillStyle = this.foregroundColor;
-        ctx.strokeStyle = s.type === 'line' ? this.foregroundColor : this.backgroundColor;
-        ctx.lineWidth = Math.max(1, s.strokeWidth || 2);
+        this._drawOnLayer(layer, [x - pad, y - pad, x + w + pad, y + h + pad], ctx => {
+            ctx.fillStyle = this.foregroundColor;
+            ctx.strokeStyle = s.type === 'line' ? this.foregroundColor : this.backgroundColor;
+            ctx.lineWidth = lineWidth;
 
-        ctx.beginPath();
-        if (s.type === 'ellipse') {
-            ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
-        } else if (s.type === 'line') {
-            ctx.moveTo(x0 - layer.x, y0 - layer.y);
-            ctx.lineTo(x1 - layer.x, y1 - layer.y);
-        } else if (s.type === 'rounded') {
-            ctx.roundRect(x, y, w, h, s.radius);
-        } else {
-            ctx.rect(x, y, w, h);
-        }
+            ctx.beginPath();
+            if (s.type === 'ellipse') {
+                ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+            } else if (s.type === 'line') {
+                ctx.moveTo(x0 - layer.x, y0 - layer.y);
+                ctx.lineTo(x1 - layer.x, y1 - layer.y);
+            } else if (s.type === 'rounded') {
+                ctx.roundRect(x, y, w, h, s.radius);
+            } else {
+                ctx.rect(x, y, w, h);
+            }
 
-        if (s.fill && s.type !== 'line') ctx.fill();
-        if (s.stroke || s.type === 'line') ctx.stroke();
-        ctx.restore();
+            if (s.fill && s.type !== 'line') ctx.fill();
+            if (s.stroke || s.type === 'line') ctx.stroke();
+        });
         this.recordHistory('Shape');
     }
 
@@ -2744,6 +2911,12 @@ class CompositorEngine {
         }
     }
 
+    /**
+     * Runs `fn(rust, pixels, ctx, at)` on a layer's pixels in the document's operation order and
+     * records the result. A layer shown smaller than its original is edited in the original's own
+     * pixels, so `fn` must take sizes, positions and masks from `at` (see pixelGrid). It may be
+     * called a second time with another grid.
+     */
     _applyRustPixelOp(layer, historyLabel, fn, options = {}) {
         const rust = this._rustBackend();
         const targetCtx = options.targetMask ? layer?.maskCtx : layer?.ctx;
@@ -2760,8 +2933,26 @@ class CompositorEngine {
                 return;
             }
             const revision = this.history[this.historyIndex];
-            const image = targetCtx.getImageData(0, 0, layer.width, layer.height);
-            const output = await fn(rust, image.data, ctx);
+            const canvas = options.targetMask ? layer.maskCanvas : layer.canvas;
+            const sourceKey = options.targetMask ? 'maskPixelSource' : 'pixelSource';
+            const newCanvas = (w, h) => this.createCanvas(w, h);
+            const native = layer[sourceKey];
+            let original = LayerSource.editable(canvas, native, newCanvas);
+            let image, output;
+            const runOn = source => fn(rust, LayerSource.pixels(source, newCanvas), ctx, pixelGrid(layer, source));
+            if (original) {
+                try {
+                    output = await runOn(original);
+                } catch (error) {
+                    if (error !== NEEDS_EVEN_SCALE) throw error;
+                    original = LayerSource.even(original, layer.width, layer.height, newCanvas);
+                    if (original) output = await runOn(original);
+                }
+            }
+            if (!original) {
+                image = targetCtx.getImageData(0, 0, layer.width, layer.height);
+                output = await fn(rust, image.data, ctx, pixelGrid(layer, null));
+            }
             if ((ctx && (ctx.isStale() || this.opQueue !== opQueue)) ||
                 !this.layers.includes(layer) ||
                 this.history[this.historyIndex] !== revision) {
@@ -2771,9 +2962,14 @@ class CompositorEngine {
                 if (options.onCancelled) options.onCancelled();
                 return;
             }
-            if (output?.length !== image.data.length) throw new Error('Invalid filter output');
-            image.data.set(output);
-            targetCtx.putImageData(image, 0, 0);
+            const expected = original ? original.width * original.height * 4 : image.data.length;
+            if (output?.length !== expected) throw new Error('Invalid filter output');
+            if (original) {
+                layer[sourceKey] = this._showSource(layer, canvas, LayerSource.edited(original, output, newCanvas), native);
+            } else {
+                image.data.set(output);
+                targetCtx.putImageData(image, 0, 0);
+            }
             if (options.recordHistory !== false) {
                 this.recordHistory(historyLabel);
             }
@@ -2797,13 +2993,117 @@ class CompositorEngine {
         return true;
     }
 
+    // Draws an edited original on its canvas and returns the source to remember
+    _showSource(layer, canvas, source, native) {
+        // All frames of an animation have one size
+        if (layer.gif && native && (source.width !== native.width || source.height !== native.height)) {
+            source = LayerSource.resized(source, native.width, native.height, (w, h) => this.createCanvas(w, h));
+        }
+        return LayerSource.show(canvas, source);
+    }
+
+    // The same for corrections computed here: change `data`, then call `apply()`
+    _pixelsToEdit(layer) {
+        const newCanvas = (w, h) => this.createCanvas(w, h);
+        const original = LayerSource.editable(layer.canvas, layer.pixelSource, newCanvas);
+        if (original) {
+            const data = LayerSource.pixels(original, newCanvas);
+            return {
+                data, at: pixelGrid(layer, original),
+                apply: () => {
+                    layer.pixelSource = this._showSource(layer, layer.canvas,
+                        LayerSource.edited(original, data, newCanvas), layer.pixelSource);
+                }
+            };
+        }
+        const image = layer.ctx.getImageData(0, 0, layer.width, layer.height);
+        return { data: image.data, at: pixelGrid(layer, null), apply: () => layer.ctx.putImageData(image, 0, 0) };
+    }
+
+    // Runs `draw(ctx)`, which draws in displayed layer pixels inside `box` ([x0, y0, x1, y1],
+    // or null for all), on the layer or on its larger original
+    _drawOnLayer(layer, box, draw) {
+        const newCanvas = (w, h) => this.createCanvas(w, h);
+        const patches = LayerSource.patches(layer.canvas, layer.pixelSource, newCanvas);
+        if (!patches.isOriginal) {
+            layer.ctx.save();
+            draw(layer.ctx);
+            layer.ctx.restore();
+            return;
+        }
+        const { sx, sy } = patches;
+        const [x0, y0, x1, y1] = box || [0, 0, layer.width, layer.height];
+        const area = patches.clip(x0 * sx, y0 * sy, x1 * sx, y1 * sy);
+        if (!area) return;
+        const ctx = newCanvas(area.width, area.height).getContext('2d', { willReadFrequently: true });
+        ctx.putImageData(patches.read(area), 0, 0);
+        ctx.setTransform(sx, 0, 0, sy, -area.x, -area.y);
+        draw(ctx);
+        patches.write(area, ctx.getImageData(0, 0, area.width, area.height));
+        layer.pixelSource = this._showSource(layer, layer.canvas, patches.finish(), layer.pixelSource);
+    }
+
+    // --- Strokes that change a layer dab by dab (Clone Stamp, Blur, Liquify) ---
+
+    // `options` are those of LayerSource.patches. One stroke makes one undo step.
+    _newStroke(layer, { isMask = false, ...options } = {}) {
+        return { layer, options, canvasKey: isMask ? 'maskCanvas' : 'canvas', sourceKey: isMask ? 'maskPixelSource' : 'pixelSource',
+            patches: null, changed: false };
+    }
+
+    // The layer's pixels for a stroke; null if the document changed under it
+    _strokePatches(stroke) {
+        const { layer } = stroke, canvas = layer[stroke.canvasKey];
+        if (!canvas || !this.layers.includes(layer)) return null;
+        if (!stroke.patches) {
+            stroke.canvas = canvas;
+            stroke.native = layer[stroke.sourceKey];
+            stroke.revision = this.history[this.historyIndex];
+            stroke.patches = LayerSource.patches(canvas, stroke.native, (w, h) => this.createCanvas(w, h), stroke.options);
+        }
+        return stroke.canvas === canvas && stroke.native === layer[stroke.sourceKey] &&
+            stroke.revision === this.history[this.historyIndex] ? stroke.patches : null;
+    }
+
+    // Runs `work` in the document's operation order. It may return a function that applies its
+    // result, skipped if the document or the layer went away meanwhile.
+    _inOrder(layer, label, work) {
+        if (!this._rustBackend()) {
+            work()?.();
+            return;
+        }
+        const opQueue = this._ensureOpQueue();
+        opQueue.enqueue({ layerId: layer.id, label }, async (ctx) => {
+            const alive = () => !ctx.isStale() && this.opQueue === opQueue && this.layers.includes(layer);
+            if (!alive()) return;
+            const apply = await work();
+            if (apply && alive()) apply();
+        }).catch(error => this.notifyStatus(`${label} failed: ${error}`));
+    }
+
+    // After the stroke's last dab
+    _endStroke(stroke, label) {
+        this._inOrder(stroke.layer, label, () => {
+            if (!stroke.changed) return;
+            if (stroke.patches) {
+                const patches = this._strokePatches(stroke);
+                if (!patches) return;
+                if (patches.isOriginal) {
+                    stroke.layer[stroke.sourceKey] = this._showSource(stroke.layer, stroke.canvas, patches.finish(), stroke.native);
+                }
+            }
+            this.recordHistory(label);
+            this.render();
+        });
+    }
+
     // --- Color Adjustments & Filters ---
 
     applyLevels(blackPoint = 0, gamma = 1.0, whitePoint = 255, outBlack = 0, outWhite = 255) {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, 'Levels', (rust, px) =>
+        if (this._applyRustPixelOp(layer, 'Levels', (rust, px, _, at) =>
             rust.applyLevels(px, blackPoint, gamma, whitePoint, outBlack, outWhite)
         )) return;
 
@@ -2942,7 +3242,7 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, 'Hue/Saturation', (rust, px) =>
+        if (this._applyRustPixelOp(layer, 'Hue/Saturation', (rust, px, _, at) =>
             rust.applyHueSaturation(px, hueShift, satShift, lightShift)
         )) return;
 
@@ -2970,7 +3270,7 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, 'Invert', (rust, px) => rust.applyInvert(px))) return;
+        if (this._applyRustPixelOp(layer, 'Invert', (rust, px, _, at) => rust.applyInvert(px))) return;
 
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -2992,8 +3292,8 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, `Gaussian Blur (${radius}px)`, (rust, px) =>
-            rust.applyGaussianBlur(px, layer.width, layer.height, radius, true)
+        if (this._applyRustPixelOp(layer, `Gaussian Blur (${radius}px)`, (rust, px, _, at) =>
+            rust.applyGaussianBlur(px, at.width, at.height, at.length(radius), true)
         )) return;
 
         // Fast canvas blur using CSS filter rendering
@@ -3016,7 +3316,7 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, 'Add Noise', (rust, px) =>
+        if (this._applyRustPixelOp(layer, 'Add Noise', (rust, px, _, at) =>
             rust.applyAddNoise(px, amount, Date.now() >>> 0)
         )) return;
 
@@ -3042,8 +3342,8 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, `Motion Blur (${distance}px)`, (rust, px) =>
-            rust.applyMotionBlur(px, layer.width, layer.height, angle, distance)
+        if (this._applyRustPixelOp(layer, `Motion Blur (${distance}px)`, (rust, px, _, at) =>
+            rust.applyMotionBlur(px, at.width, at.height, angle, at.length(distance))
         )) return;
 
         const rad = (angle * Math.PI) / 180;
@@ -3092,8 +3392,8 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        if (this._applyRustPixelOp(layer, 'Film Grain', (rust, px) =>
-            rust.applyFilmGrain(px, layer.width, layer.height, amount, size, roughness)
+        if (this._applyRustPixelOp(layer, 'Film Grain', (rust, px, _, at) =>
+            rust.applyFilmGrain(px, at.width, at.height, amount, at.length(size), roughness)
         )) return;
 
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -3155,11 +3455,9 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
 
-        const selMask = this.selection && layer.width === this.width && layer.height === this.height && layer.x === 0 && layer.y === 0
-            ? (this.selection.mask || this.selectionMask())
-            : null;
-        if ((!this.selection || selMask) && this._applyRustPixelOp(layer, 'Camera Raw Filter', (rust, px) =>
-            rust.applyCameraRaw(px, settings, selMask, layer.width, layer.height)
+        const selMask = this._activeMaskForLayer(layer);
+        if ((!this.selection || selMask) && this._applyRustPixelOp(layer, 'Camera Raw Filter', (rust, px, _, at) =>
+            rust.applyCameraRaw(px, settings, at.mask(selMask), at.width, at.height)
         )) return;
 
         const temperature = Math.max(-100, Math.min(100, settings.temperature || 0));
@@ -3450,10 +3748,10 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer || !this.selection) return;
 
-        const mask = this.selection.mask || this.selectionMask();
+        const mask = this._activeMaskForLayer(layer);
         if (mask && mask.length === layer.width * layer.height &&
-            this._applyRustPixelOp(layer, 'Content-Aware Fill', (rust, px) =>
-                rust.applyContentAwareFill(px, mask, layer.width, layer.height, 24)
+            this._applyRustPixelOp(layer, 'Content-Aware Fill', (rust, px, _, at) =>
+                rust.applyContentAwareFill(px, at.mask(mask), at.width, at.height, 24)
             )) return;
 
         // Matching ContentFill.c patch synthesis
@@ -3618,6 +3916,7 @@ class CompositorEngine {
         this.history = this.history.slice(0, this.historyIndex + 1);
 
         const previous = new Map(this.history[this.historyIndex]?.layers.map(l => [l.id, l]));
+        const newCanvas = (w, h) => this.createCanvas(w, h);
         const snapshot = {
             name,
             activeLayerId: this.activeLayerId,
@@ -3625,10 +3924,15 @@ class CompositorEngine {
             height: this.height,
             layers: this.layers.map(l => {
                 const prior = previous.get(l.id);
+                const tiles = snapshotTiles(l.canvas, prior?.tiles);
+                const maskTiles = l.hasMask ? snapshotTiles(l.maskCanvas, prior?.maskTiles) : [];
+                // An edit since the last step makes the kept original outdated
+                l.pixelSource = currentSource(l.canvas, l.pixelSource, tiles, prior?.tiles, prior?.pixelSource, newCanvas);
+                l.maskPixelSource = currentSource(l.maskCanvas, l.maskPixelSource, maskTiles, prior?.maskTiles, prior?.maskPixelSource, newCanvas);
                 return {
                     isGroup: l.isGroup, parentId: l.parentId, collapsed: l.collapsed,
                     adjustment: cloneHistoryValue(l.adjustment), shape: cloneHistoryValue(l.shape),
-                    movie: cloneHistoryValue(l.movie), gif: cloneHistoryValue(l.gif),
+                    movie: cloneHistoryValue(l.movie), gif: cloneGif(l.gif),
                     isFilterLayer: l.isFilterLayer, filterLayerSettings: cloneHistoryValue(l.filterLayerSettings),
                     id: l.id,
                     name: l.name,
@@ -3642,9 +3946,9 @@ class CompositorEngine {
                     rotation: l.rotation,
                     flipX: l.flipX,
                     flipY: l.flipY,
-                    tiles: snapshotTiles(l.canvas, prior?.tiles),
+                    tiles,
                     hasMask: l.hasMask,
-                    maskTiles: l.hasMask ? snapshotTiles(l.maskCanvas, prior?.maskTiles) : [],
+                    maskTiles,
                     maskEnabled: l.maskEnabled,
                     maskLinked: l.maskLinked !== false,
                     maskPlacement: cloneHistoryValue(l.maskPlacement),
@@ -3652,7 +3956,18 @@ class CompositorEngine {
                     liveText: l.liveText ? JSON.parse(JSON.stringify(l.liveText)) : null,
                     shapeType: l.shapeType || null,
                     shapeCornerRadius: l.shapeCornerRadius || 0,
-                    effects: l.effects ? JSON.parse(JSON.stringify(l.effects)) : null
+                    effects: l.effects ? JSON.parse(JSON.stringify(l.effects)) : null,
+                    fillOpacity: l.fillOpacity,
+                    sampling: l.sampling,
+                    imageFile: l.imageFile,
+                    _extra: cloneHistoryValue(l._extra),
+                    vectorMask: cloneHistoryValue(l.vectorMask),
+                    fillLayer: cloneHistoryValue(l.fillLayer),
+                    // Replaced as a whole, never written into, so every step can share them
+                    bitDepth: l.bitDepth,
+                    pixels16: l.pixels16,
+                    pixelSource: l.pixelSource,
+                    maskPixelSource: l.maskPixelSource
                 };
             })
         };
@@ -3673,7 +3988,22 @@ class CompositorEngine {
                         item.bytes += tile.bytes;
                     }
                 }
-                for (const frame of layer.gif?.frames || []) item.bytes += frame.rgba?.byteLength || 0;
+                const frames = layer.gif?.frames || [];
+                for (const source of [layer.pixelSource, layer.maskPixelSource, layer.pixels16,
+                    ...frames.flatMap(frame => [frame.rgba, frame.source])]) {
+                    if (source?.tiles) {
+                        for (const tile of source.tiles) {
+                            if (seen.has(tile)) continue;
+                            seen.add(tile);
+                            item.bytes += tile.bytes;
+                        }
+                        continue;
+                    }
+                    const data = source?.image || source;
+                    if (!data || seen.has(data)) continue;
+                    seen.add(data);
+                    item.bytes += source.byteLength || source.width * source.height * 4;
+                }
             }
             bytes += item.bytes;
             if ((bytes > 512 * 1024 * 1024 || this.history.length - i > this.maxHistory)
@@ -3717,6 +4047,11 @@ class CompositorEngine {
     restoreSnapshot(snapshot) {
         this.guides = cloneHistoryValue(snapshot.guides || this.guides);
         this.activeLayerId = snapshot.activeLayerId;
+        if ((snapshot.width && snapshot.width !== this.width) || (snapshot.height && snapshot.height !== this.height)) {
+            // A selection has the size of the canvas it was made on
+            this.selection = null;
+            this.selectionPath = null;
+        }
         if (snapshot.width) this.width = snapshot.width;
         if (snapshot.height) this.height = snapshot.height;
         if (this.canvas) {
@@ -3745,14 +4080,19 @@ class CompositorEngine {
             return {
                 ...l,
                 adjustment: cloneHistoryValue(l.adjustment), shape: cloneHistoryValue(l.shape),
-                movie: cloneHistoryValue(l.movie), gif: cloneHistoryValue(l.gif),
+                movie: cloneHistoryValue(l.movie), gif: cloneGif(l.gif),
                 filterLayerSettings: cloneHistoryValue(l.filterLayerSettings),
                 liveText: l.liveText ? JSON.parse(JSON.stringify(l.liveText)) : null,
                 shapeType: l.shapeType || null,
                 shapeCornerRadius: l.shapeCornerRadius || 0,
                 effects: l.effects ? JSON.parse(JSON.stringify(l.effects)) : null,
+                _extra: cloneHistoryValue(l._extra),
+                vectorMask: cloneHistoryValue(l.vectorMask),
+                fillLayer: cloneHistoryValue(l.fillLayer),
                 canvas,
                 ctx: canvas.getContext('2d', { willReadFrequently: true }),
+                pixelSource: LayerSource.restored(canvas, l.pixelSource),
+                maskPixelSource: LayerSource.restored(maskCanvas, l.maskPixelSource),
                 maskCanvas,
                 maskCtx: maskCanvas ? maskCanvas.getContext('2d', { willReadFrequently: true }) : null
             };
@@ -3881,6 +4221,11 @@ class CompositorEngine {
         this.notifyUI();
     }
 
+    // Scales a layer from its original pixels, which it keeps (see engine/layer-source.js)
+    resampleLayer(layer, width, height) {
+        LayerSource.resample(layer, width, height, (w, h) => this.createCanvas(w, h));
+    }
+
     resizeImage(newWidth, newHeight) {
         const scaleX = newWidth / this.width;
         const scaleY = newHeight / this.height;
@@ -3902,21 +4247,7 @@ class CompositorEngine {
             const newLayerW = Math.max(1, Math.round(layer.width * scaleX));
             const newLayerH = Math.max(1, Math.round(layer.height * scaleY));
 
-            const newCanvas = this.createCanvas(newLayerW, newLayerH);
-            const newCtx = newCanvas.getContext('2d');
-            newCtx.drawImage(layer.canvas, 0, 0, newLayerW, newLayerH);
-            layer.canvas = newCanvas;
-            layer.ctx = newCtx;
-            layer.width = newLayerW;
-            layer.height = newLayerH;
-
-            if (layer.hasMask && layer.maskCanvas) {
-                const newMask = this.createCanvas(newLayerW, newLayerH);
-                const newMaskCtx = newMask.getContext('2d');
-                newMaskCtx.drawImage(layer.maskCanvas, 0, 0, newLayerW, newLayerH);
-                layer.maskCanvas = newMask;
-                layer.maskCtx = newMaskCtx;
-            }
+            this.resampleLayer(layer, newLayerW, newLayerH);
 
             if (layer.movie) {
                 layer.movie.targetWidth = newLayerW;
@@ -3946,6 +4277,11 @@ class CompositorEngine {
         const clampedY = Math.max(0, Math.min(this.height, y));
         const clampedW = Math.max(1, Math.min(this.width - clampedX, width));
         const clampedH = Math.max(1, Math.min(this.height - clampedY, height));
+        if (clampedW === this.width && clampedH === this.height) {
+            this.cropBox = null;
+            this.renderOverlay();
+            return false;
+        }
 
         this.width = clampedW;
         this.height = clampedH;
@@ -3968,10 +4304,16 @@ class CompositorEngine {
             this.overlay.height = this.height;
         }
 
+        this.guides.vertical = this.guides.vertical.map(v => v - clampedX).filter(v => v >= 0 && v <= this.width);
+        this.guides.horizontal = this.guides.horizontal.map(h => h - clampedY).filter(h => h >= 0 && h <= this.height);
+        // It belonged to the old canvas
+        this.selection = null;
+        this.selectionPath = null;
         this.cropBox = null;
         this.recordHistory('Crop');
         this.render();
         this.notifyUI();
+        return true;
     }
 
     applyCurves(curveTable, channel = 'rgb') {
@@ -3996,7 +4338,7 @@ class CompositorEngine {
     applyCurvesSettings(settings) {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx || !settings || !settings.isValid) return false;
-        if (this._applyRustPixelOp(layer, 'Curves', (rust, px) =>
+        if (this._applyRustPixelOp(layer, 'Curves', (rust, px, _, at) =>
             rust.applyCurves(px, settings)
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4010,7 +4352,7 @@ class CompositorEngine {
     applyExposure(exposure = 0, offset = 0, gamma = 1.0) {
         const layer = this.getActiveLayer();
         if (!layer) return;
-        if (this._applyRustPixelOp(layer, 'Exposure', (rust, px) =>
+        if (this._applyRustPixelOp(layer, 'Exposure', (rust, px, _, at) =>
             rust.applyExposure(px, exposure, offset, gamma)
         )) return;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4042,7 +4384,7 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer) return;
         if (Array.isArray(gradientTable) && gradientTable.length === 256 &&
-            this._applyRustPixelOp(layer, 'Gradient Map', (rust, px) =>
+            this._applyRustPixelOp(layer, 'Gradient Map', (rust, px, _, at) =>
                 rust.applyGradientMap(px, gradientTable)
             )) return;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4213,48 +4555,9 @@ class CompositorEngine {
         if (!this.samplePoint) {
             throw new Error('Clone Stamp requires a source point. Set sample point first.');
         }
-
-        let offset;
-        if (this.cloneSettings.aligned) {
-            if (!this.cloneOffset) {
-                this.cloneOffset = { x: startX - this.samplePoint.x, y: startY - this.samplePoint.y };
-            }
-            offset = this.cloneOffset;
-        } else {
-            offset = { x: startX - this.samplePoint.x, y: startY - this.samplePoint.y };
-        }
-
-        const sourceX = startX - offset.x;
-        const sourceY = startY - offset.y;
-
-        const srcData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-        const dstData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-        const radius = Math.round(this.toolSettings.cloneStamp.size / 2);
-
-        for (let dy = -radius; dy <= radius; dy++) {
-            for (let dx = -radius; dx <= radius; dx++) {
-                if (dx * dx + dy * dy <= radius * radius) {
-                    const tx = Math.round(startX + dx);
-                    const ty = Math.round(startY + dy);
-                    const sx = Math.round(sourceX + dx);
-                    const sy = Math.round(sourceY + dy);
-
-                    if (tx >= 0 && tx < layer.width && ty >= 0 && ty < layer.height &&
-                        sx >= 0 && sx < layer.width && sy >= 0 && sy < layer.height) {
-                        const sIdx = (sy * layer.width + sx) * 4;
-                        const dIdx = (ty * layer.width + tx) * 4;
-                        dstData.data[dIdx] = srcData.data[sIdx];
-                        dstData.data[dIdx + 1] = srcData.data[sIdx + 1];
-                        dstData.data[dIdx + 2] = srcData.data[sIdx + 2];
-                        dstData.data[dIdx + 3] = srcData.data[sIdx + 3];
-                    }
-                }
-            }
-        }
-
-        layer.ctx.putImageData(dstData, 0, 0);
-        this.recordHistory('Clone Stamp');
-        this.render();
+        const stroke = this._beginCloneStroke(layer, startX, startY);
+        this._cloneTo(stroke, endX, endY);
+        this._endStroke(stroke, 'Clone Stamp');
         return true;
     }
 
@@ -4264,8 +4567,8 @@ class CompositorEngine {
         const lx = targetX - (layer.x || 0);
         const ly = targetY - (layer.y || 0);
 
-        if (this._applyRustPixelOp(layer, 'Spot Healing', (rust, px) =>
-            rust.applySpotHealing(px, layer.width, layer.height, lx, ly, radius)
+        if (this._applyRustPixelOp(layer, 'Spot Healing', (rust, px, _, at) =>
+            rust.applySpotHealing(px, at.width, at.height, at.x(lx), at.y(ly), at.length(radius))
         )) return true;
 
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4593,8 +4896,8 @@ class CompositorEngine {
         const spread = opts.spread !== undefined ? opts.spread : 64;
         const chunky = Math.max(1, parseInt(opts.chunky, 10) || 1);
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Dither', (rust, px) =>
-            rust.applyDither(px, layer.width, layer.height, method, palette, spread, chunky, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Dither', (rust, px, _, at) =>
+            rust.applyDither(px, at.width, at.height, method, palette, spread, at.steps(chunky), at.mask(mask))
         )) return true;
         const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyDither(layer, options);
@@ -4618,8 +4921,8 @@ class CompositorEngine {
         const glow = options.glow || 0;
         const blackLevel = options.blackLevel || 0;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Scanlines', (rust, px) =>
-            rust.applyScanlines(px, layer.width, layer.height, spacing, lineWidth, intensity, horizontal, glow, blackLevel, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Scanlines', (rust, px, _, at) =>
+            rust.applyScanlines(px, at.width, at.height, at.steps(spacing), at.steps(lineWidth), intensity, horizontal, glow, blackLevel, at.mask(mask))
         )) return true;
         const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyScanlines(layer, options);
@@ -4640,8 +4943,8 @@ class CompositorEngine {
         const radius = options.radius !== undefined ? options.radius : 0.8;
         const roundness = options.roundness !== undefined ? options.roundness : 1.0;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Vignette', (rust, px) =>
-            rust.applyVignette(px, layer.width, layer.height, amount, radius, roundness, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Vignette', (rust, px, _, at) =>
+            rust.applyVignette(px, at.width, at.height, amount, radius, roundness, at.mask(mask))
         )) return true;
         const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyVignette(layer, options);
@@ -4658,8 +4961,8 @@ class CompositorEngine {
         if (!layer || !layer.canvas) return false;
         this.recordLastFilter('Sharpen', () => this.applySharpen(null, amount));
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Sharpen', (rust, px) =>
-            rust.applySharpen(px, layer.width, layer.height, amount, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Sharpen', (rust, px, _, at) =>
+            rust.applySharpen(px, at.width, at.height, amount, at.mask(mask))
         )) return true;
         const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplySharpen(layer, amount);
@@ -4678,8 +4981,8 @@ class CompositorEngine {
         const threshold = options.threshold !== undefined ? options.threshold : 180;
         const intensity = options.intensity !== undefined ? options.intensity : 0.6;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Bloom / Glow', (rust, px) =>
-            rust.applyBloomGlow(px, threshold, intensity, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Bloom / Glow', (rust, px, _, at) =>
+            rust.applyBloomGlow(px, threshold, intensity, at.mask(mask))
         )) return true;
         const before = mask ? new Uint8ClampedArray(layer.ctx.getImageData(0, 0, layer.width, layer.height).data) : null;
         const ok = moduleApplyBloomGlow(layer, options);
@@ -4705,8 +5008,8 @@ class CompositorEngine {
                 return [c.r | 0, c.g | 0, c.b | 0];
             })();
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Rim Light', (rust, px) =>
-            rust.applyRimLight(px, layer.width, layer.height, angleDeg, widthPx, intensity, rgb, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Rim Light', (rust, px, _, at) =>
+            rust.applyRimLight(px, at.width, at.height, angleDeg, at.length(widthPx, 64), intensity, rgb, at.mask(mask), at.scale)
         )) return true;
 
         const w = layer.width, h = layer.height;
@@ -4748,8 +5051,8 @@ class CompositorEngine {
         const chromatic = Number(options.chromatic || 0);
         const vignette = Number(options.vignette || 0);
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Lens Correction', (rust, px) =>
-            rust.applyLensCorrection(px, layer.width, layer.height, distortion, chromatic, vignette, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Lens Correction', (rust, px, _, at) =>
+            rust.applyLensCorrection(px, at.width, at.height, distortion, chromatic, vignette, at.mask(mask))
         )) return true;
 
         const w = layer.width, h = layer.height;
@@ -4799,8 +5102,8 @@ class CompositorEngine {
         const blues = options.blues !== undefined ? Number(options.blues) : 20;
         const magentas = options.magentas !== undefined ? Number(options.magentas) : 80;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Black & White', (rust, px) =>
-            rust.applyBlackAndWhite(px, reds, yellows, greens, cyans, blues, magentas, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Black & White', (rust, px, _, at) =>
+            rust.applyBlackAndWhite(px, reds, yellows, greens, cyans, blues, magentas, at.mask(mask))
         )) return true;
 
         const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4841,8 +5144,8 @@ class CompositorEngine {
         const highlights = options.highlights || [0, 0, 0];
         const preserveLuminosity = options.preserveLuminosity !== false;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Color Balance', (rust, px) =>
-            rust.applyColorBalance(px, shadows, midtones, highlights, preserveLuminosity, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Color Balance', (rust, px, _, at) =>
+            rust.applyColorBalance(px, shadows, midtones, highlights, preserveLuminosity, at.mask(mask))
         )) return true;
 
         const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4910,8 +5213,8 @@ class CompositorEngine {
         if (!layer || !layer.ctx) return false;
         const size = Math.max(1, Math.round(cellSize));
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Pixelate', (rust, px) =>
-            rust.applyPixelate(px, layer.width, layer.height, size, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Pixelate', (rust, px, _, at) =>
+            rust.applyPixelate(px, at.width, at.height, at.steps(size), at.mask(mask))
         )) return true;
         if (size <= 1) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -4958,8 +5261,8 @@ class CompositorEngine {
         const cy = options.cy !== undefined ? options.cy : 0.5;
         const reach = options.reach !== undefined ? options.reach : 1.0;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: RGB Split', (rust, px) =>
-            rust.applyRgbSplit(px, layer.width, layer.height, distance, angle, radial, cx, cy, reach, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: RGB Split', (rust, px, _, at) =>
+            rust.applyRgbSplit(px, at.width, at.height, at.length(distance), angle, radial, cx, cy, reach, at.mask(mask))
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -5008,8 +5311,8 @@ class CompositorEngine {
         const radial = !!options.radial;
         const inverted = !!options.inverted;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Progressive Blur', (rust, px) =>
-            rust.applyProgressiveBlur(px, layer.width, layer.height, fromRadius, toRadius, startX, startY, endX, endY, radial, inverted, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Progressive Blur', (rust, px, _, at) =>
+            rust.applyProgressiveBlur(px, at.width, at.height, at.length(fromRadius, 150), at.length(toRadius, 150), startX, startY, endX, endY, radial, inverted, at.mask(mask))
         )) return true;
         // JS fallback: blend original with Gaussian-blurred copy along gradient
         const w = layer.width, h = layer.height;
@@ -5054,8 +5357,8 @@ class CompositorEngine {
         const midtones = options.midtones !== undefined ? options.midtones : 1.0;
         const highlights = options.highlights !== undefined ? options.highlights : 1.0;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Tonal Contrast', (rust, px) =>
-            rust.applyTonalContrast(px, layer.width, layer.height, amount, radius, shadows, midtones, highlights, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Tonal Contrast', (rust, px, _, at) =>
+            rust.applyTonalContrast(px, at.width, at.height, amount, at.length(radius, 64), shadows, midtones, highlights, at.mask(mask))
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -5096,8 +5399,8 @@ class CompositorEngine {
         const details = options.details !== undefined ? options.details : 0.3;
         const color = options.color !== undefined ? options.color : 0.5;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Reduce Noise', (rust, px) =>
-            rust.applyReduceNoise(px, layer.width, layer.height, strength, details, color, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Reduce Noise', (rust, px, _, at) =>
+            rust.applyReduceNoise(px, at.width, at.height, strength, details, color, at.mask(mask))
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -5142,8 +5445,8 @@ class CompositorEngine {
         const grain = options.grain !== undefined ? options.grain : 0.15;
         const glow = options.glow !== undefined ? options.glow : 0.1;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Retro Print', (rust, px) =>
-            rust.applyRetroPrint(px, layer.width, layer.height, dotSize, inkWear, grain, glow, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Retro Print', (rust, px, _, at) =>
+            rust.applyRetroPrint(px, at.width, at.height, at.length(dotSize, 32), inkWear, grain, glow, at.mask(mask))
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -5175,8 +5478,8 @@ class CompositorEngine {
         if (!layer || !layer.ctx) return false;
         const factor = Math.max(0, Math.min(1, opacity));
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Fill Opacity', (rust, px) =>
-            rust.applyFillOpacity(px, factor, mask)
+        if (this._applyRustPixelOp(layer, 'Fill Opacity', (rust, px, _, at) =>
+            rust.applyFillOpacity(px, factor, at.mask(mask))
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -5198,8 +5501,14 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx) return false;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Lens Effects', (rust, px) =>
-            rust.applyLensEffects(px, layer.width, layer.height, settings, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Lens Effects', (rust, px, _, at) =>
+            rust.applyLensEffects(px, at.width, at.height, {
+                ...settings,
+                flareLength: at.length(settings.flareLength ?? 48, 200),
+                starburstLength: at.length(settings.starburstLength ?? 28, 120),
+                mistRadius: at.length(settings.mistRadius ?? 12, 64),
+                bokehRadius: at.length(settings.bokehRadius ?? 0, 24)
+            }, at.mask(mask))
         )) return true;
         // JS fallback for Electron/Node: apply mist/flare highlight boost
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -5228,8 +5537,8 @@ class CompositorEngine {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx) return false;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Filter: Volumetric Light', (rust, px) =>
-            rust.applyVolumetricLight(px, layer.width, layer.height, settings, mask)
+        if (this._applyRustPixelOp(layer, 'Filter: Volumetric Light', (rust, px, _, at) =>
+            rust.applyVolumetricLight(px, at.width, at.height, settings, at.mask(mask))
         )) return true;
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
@@ -5304,8 +5613,8 @@ class CompositorEngine {
             this._pendingNativeBrushStrokes = this._pendingNativeBrushStrokes || [];
             this._pendingNativeBrushStrokes.push(pendingStroke);
         }
-        if (this._applyRustPixelOp(layer, 'Pen Stroke', (rust, px) =>
-            rust.applyPenStroke(px, layer.width, layer.height, points, color, radius, taperStart, taperEnd, hardness, mask),
+        if (this._applyRustPixelOp(layer, 'Pen Stroke', (rust, px, _, at) =>
+            rust.applyPenStroke(px, at.width, at.height, at.points(points), color, at.length(radius, 200), taperStart, taperEnd, hardness, at.mask(mask)),
             {
                 onApplied: () => {
                     pendingStroke._committed = true;
@@ -5357,8 +5666,8 @@ class CompositorEngine {
             this._pendingNativeBrushStrokes = this._pendingNativeBrushStrokes || [];
             this._pendingNativeBrushStrokes.push(pendingStroke);
         }
-        if (this._applyRustPixelOp(layer, 'Pencil Stroke', (rust, px) =>
-            rust.applyPencilStroke(px, layer.width, layer.height, points, color, radius, grain, opacity, mask),
+        if (this._applyRustPixelOp(layer, 'Pencil Stroke', (rust, px, _, at) =>
+            rust.applyPencilStroke(px, at.width, at.height, at.points(points), color, at.length(radius, 120), grain, opacity, at.mask(mask)),
             {
                 onApplied: () => {
                     pendingStroke._committed = true;
@@ -5407,8 +5716,8 @@ class CompositorEngine {
             this._pendingNativeBrushStrokes = this._pendingNativeBrushStrokes || [];
             this._pendingNativeBrushStrokes.push(pendingStroke);
         }
-        if (this._applyRustPixelOp(layer, 'Smudge', (rust, px) =>
-            rust.applySmudgeStroke(px, layer.width, layer.height, points, radius, strength, mask),
+        if (this._applyRustPixelOp(layer, 'Smudge', (rust, px, _, at) =>
+            rust.applySmudgeStroke(px, at.width, at.height, at.points(points), at.length(radius, 150), strength, at.mask(mask)),
             {
                 onApplied: () => {
                     pendingStroke._committed = true;
@@ -5480,9 +5789,17 @@ class CompositorEngine {
         const strength = options.strength !== undefined ? options.strength : 0.5;
         const mode = options.mode || 'push';
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Liquify', (rust, px) =>
-            rust.applyLiquifyDab(px, layer.width, layer.height, cx, cy, dx, dy, radius, strength, mode, mask)
-        )) return true;
+        const session = this.interactiveSession?.kind === 'liquify' ? this.interactiveSession : null;
+        const rust = this._rustBackend();
+        if (rust) {
+            // Dabs of a session, or of a drag (`options.stroke`, ended by endLiquifyStroke), add up
+            const newStroke = () => this._newStroke(layer, { even: true });
+            const stroke = session ? session.stroke ??= newStroke()
+                : options.stroke ? this._liquifyStroke ??= newStroke() : newStroke();
+            this._liquifyDab(rust, stroke, { cx, cy, dx, dy, radius, strength, mode, mask });
+            if (!session && !options.stroke) this._endStroke(stroke, 'Liquify');
+            return true;
+        }
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
         const data = imgData.data;
         const src = new Uint8ClampedArray(data);
@@ -5512,17 +5829,57 @@ class CompositorEngine {
             }
         }
         layer.ctx.putImageData(imgData, 0, 0);
-        this.recordHistory('Liquify');
+        if (!session) this.recordHistory('Liquify');
         this.render();
         return true;
+    }
+
+    _liquifyDab(rust, stroke, { cx, cy, dx, dy, radius, strength, mode, mask }) {
+        const { layer } = stroke;
+        this._inOrder(layer, 'Liquify', async () => {
+            const patches = this._strokePatches(stroke);
+            if (!patches) return;
+            const at = pixelGrid(layer, patches.isOriginal ? patches : null);
+            const x = cx * patches.sx, y = cy * patches.sy, r = at.length(Math.max(2, radius), 400);
+            const mx = dx * patches.sx, my = dy * patches.sy;
+            // Pixels come from under the brush and, when pushing, from as far behind it as it moved
+            const padX = r + Math.abs(mx) + 2, padY = r + Math.abs(my) + 2;
+            const area = patches.clip(x - padX, y - padY, x + padX, y + padY);
+            if (!area) return;
+            const image = patches.read(area);
+            let selected = mask;
+            if (mask && patches.isOriginal) selected = at.mask(mask, area);
+            else if (mask) {
+                selected = new Uint8Array(area.width * area.height);
+                for (let row = 0; row < area.height; row++) {
+                    const start = (area.y + row) * layer.width + area.x;
+                    selected.set(mask.subarray(start, start + area.width), row * area.width);
+                }
+            }
+            const out = await rust.applyLiquifyDab(image.data, area.width, area.height, x - area.x, y - area.y, mx, my, r, strength, mode, selected);
+            if (out?.length !== image.data.length) throw new Error('Invalid Liquify output');
+            return () => {
+                if (this._strokePatches(stroke) !== patches) return;
+                image.data.set(out);
+                patches.write(area, image);
+                stroke.changed = true;
+                this.render();
+            };
+        });
+    }
+
+    endLiquifyStroke() {
+        const stroke = this._liquifyStroke;
+        this._liquifyStroke = null;
+        if (stroke) this._endStroke(stroke, 'Liquify');
     }
 
     applyMeshWarp(grid) {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx || !grid || !Array.isArray(grid.points)) return false;
         const mask = this._activeMaskForLayer(layer);
-        if (this._applyRustPixelOp(layer, 'Mesh Warp', (rust, px) =>
-            rust.applyMeshWarp(px, layer.width, layer.height, grid, mask)
+        if (this._applyRustPixelOp(layer, 'Mesh Warp', (rust, px, _, at) =>
+            rust.applyMeshWarp(px, at.width, at.height, grid, at.mask(mask))
         )) return true;
         // JS bilinear fallback for Electron/Node
         const imgData = layer.ctx.getImageData(0, 0, layer.width, layer.height);
@@ -5591,6 +5948,9 @@ class CompositorEngine {
         const entry = snap.layers.find(l => l.id === layer.id);
         if (!entry) return;
         entry.tiles = snapshotTiles(layer.canvas, null);
+        // Undo must bring this frame back as this frame, not as the one shown before it
+        entry.gif = cloneGif(layer.gif);
+        entry.pixelSource = layer.pixelSource;
         this.nativeRaster.commit(this, snap);
     }
 
@@ -5600,15 +5960,10 @@ class CompositorEngine {
         if (!frames || frames.length === 0) return false;
         // Save current canvas edits back to previous active frame
         const prev = layer.gif.activeFrame;
-        if (prev >= 0 && prev < frames.length && frames[prev].rgba.length === layer.width * layer.height * 4) {
-            const cur = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-            frames[prev].rgba.set(cur.data);
-        }
+        if (prev >= 0 && prev < frames.length) LayerSource.keepFrame(layer);
         const idx = Math.max(0, Math.min(frames.length - 1, index));
         layer.gif.activeFrame = idx;
-        const img = layer.ctx.createImageData(layer.width, layer.height);
-        img.data.set(frames[idx].rgba);
-        layer.ctx.putImageData(img, 0, 0);
+        layer.pixelSource = LayerSource.putFrame(layer.canvas, frames[idx]);
         this._syncNativeFrameForLayer(layer);
         this.render();
         return true;
@@ -5637,8 +5992,7 @@ class CompositorEngine {
         this.selectGifFrame(layer, index);
         const src = layer.gif.frames[index];
         layer.gif.frames.splice(index + 1, 0, {
-            delayMs: src.delayMs,
-            rgba: new Uint8ClampedArray(src.rgba)
+            ...src
         });
         this.selectGifFrame(layer, index + 1);
         this.recordHistory('Duplicate GIF Frame');
@@ -6019,6 +6373,7 @@ class CompositorEngine {
             kind,
             layerId: layer.id,
             backupPixels: backup,
+            backupSource: LayerSource.valid(layer.canvas, layer.pixelSource),
             dragging: false,
             activePin: -1,
             cursorX: layer.x + layer.width / 2,
@@ -6089,9 +6444,15 @@ class CompositorEngine {
         if (!s) return false;
         const layer = this.layers.find(l => l.id === s.layerId);
         if (layer && layer.ctx && s.backupPixels) {
-            const img = layer.ctx.createImageData(layer.width, layer.height);
-            img.data.set(s.backupPixels);
-            layer.ctx.putImageData(img, 0, 0);
+            const { stroke } = s;
+            s.stroke = null;
+            if (stroke) {
+                // After the dabs still on their way
+                this._inOrder(layer, 'Liquify', () => {
+                    this._restoreSessionPixels(s, layer);
+                    this.render();
+                });
+            } else this._restoreSessionPixels(s, layer);
         }
         if (s.kind === 'mesh-warp') {
             const n = s.params.cols;
@@ -6189,9 +6550,34 @@ class CompositorEngine {
         }
     }
 
+    _restoreSessionPixels(session, layer) {
+        const img = layer.ctx.createImageData(layer.width, layer.height);
+        img.data.set(session.backupPixels);
+        layer.ctx.putImageData(img, 0, 0);
+        layer.pixelSource = LayerSource.restored(layer.canvas, session.backupSource);
+    }
+
     commitInteractiveSession() {
         const s = this.interactiveSession;
         if (!s) return false;
+        if (s.stroke) {
+            this.interactiveSession = null;
+            this._endStroke(s.stroke, 'Liquify');
+            this.renderOverlay();
+            this.notifyUI();
+            return true;
+        }
+        const target = this.getActiveLayer();
+        const apply = { 'volumetric-light': 'applyVolumetricLight', 'mesh-warp': 'applyMeshWarp' }[s.kind];
+        if (apply && this._rustBackend() && target?.id === s.layerId && s.backupSource) {
+            // The preview was made at the displayed size; the result is made from the original
+            this.interactiveSession = null;
+            this._restoreSessionPixels(s, target);
+            this[apply](s.params);
+            this.renderOverlay();
+            this.notifyUI();
+            return true;
+        }
         const labels = {
             'volumetric-light': 'Filter: Volumetric Light',
             'liquify': 'Liquify',
@@ -6209,9 +6595,15 @@ class CompositorEngine {
         if (!s) return false;
         const layer = this.layers.find(l => l.id === s.layerId);
         if (layer && layer.ctx && s.backupPixels) {
-            const img = layer.ctx.createImageData(layer.width, layer.height);
-            img.data.set(s.backupPixels);
-            layer.ctx.putImageData(img, 0, 0);
+            const { stroke } = s;
+            s.stroke = null;
+            if (stroke) {
+                // After the dabs still on their way
+                this._inOrder(layer, 'Liquify', () => {
+                    this._restoreSessionPixels(s, layer);
+                    this.render();
+                });
+            } else this._restoreSessionPixels(s, layer);
         }
         this.interactiveSession = null;
         this.render();
@@ -6391,25 +6783,51 @@ class CompositorEngine {
 
         const rust = this._rustBackend();
         if (rust && rust.applyBlurBrush) {
-            const targetCtx = targetCanvas.getContext('2d');
-            const imgData = targetCtx.getImageData(0, 0, layer.width, layer.height);
-            rust.applyBlurBrush(imgData.data, layer.width, layer.height, x - layer.x, y - layer.y, radius, strength)
-                .then((outPixels) => {
-                    if (outPixels && outPixels.length === imgData.data.length) {
-                        imgData.data.set(outPixels);
-                        targetCtx.putImageData(imgData, 0, 0);
-                        this.render();
-                    }
-                })
-                .catch((err) => console.error('Rust Blur Brush failed:', err));
+            // The brush only touches its own square, so only that travels to Rust and back
+            const lx = Math.round(x - layer.x), ly = Math.round(y - layer.y);
+            const size = Math.max(1, Math.round(radius));
+            if (Math.min(targetCanvas.width, lx + size) - Math.max(0, lx - size) < 3 ||
+                Math.min(targetCanvas.height, ly + size) - Math.max(0, ly - size) < 3) return false;
+            const stroke = this._blurStroke ??= this._newStroke(layer, { isMask, even: true });
+            // In order: each dab must read what the one before it wrote
+            this._inOrder(layer, 'Blur Brush', async () => {
+                const patches = this._strokePatches(stroke);
+                if (!patches) return;
+                const cx = Math.round(lx * patches.sx), cy = Math.round(ly * patches.sy);
+                const r = Math.round(size * patches.sx);
+                // Softens over as wide an area as it would at the displayed size
+                const reach = Math.max(1, Math.round((3 * patches.sx - 1) / 2));
+                const pad = patches.isOriginal ? r + reach : r;
+                const area = patches.clip(cx - pad, cy - pad, cx + pad, cy + pad);
+                if (!area) return;
+                const image = patches.read(area);
+                const out = await rust.applyBlurBrush(image.data, area.width, area.height, cx - area.x, cy - area.y, r, strength, reach);
+                if (out?.length !== image.data.length) throw new Error('Invalid blur output');
+                return () => {
+                    if (this._strokePatches(stroke) !== patches) return;
+                    image.data.set(out);
+                    patches.write(area, image);
+                    stroke.changed = true;
+                    this.render();
+                };
+            });
             return true;
         }
 
         const ok = moduleApplyBlurBrush(targetCanvas, layer.x, layer.y, layer.width, layer.height, x, y, radius, strength);
         if (ok) {
+            if (this._blurStroke) this._blurStroke.changed = true;
+            else if (this.isInteracting) this._blurStroke = Object.assign(this._newStroke(layer, { isMask }), { changed: true });
             this.render();
         }
         return ok;
+    }
+
+    // One undo step for the whole stroke, after its last dab
+    _recordBlurStroke() {
+        const stroke = this._blurStroke;
+        this._blurStroke = null;
+        if (stroke) this._endStroke(stroke, 'Blur Brush');
     }
 
     // --- Canvas Viewport Rotation (Mac CanvasRotation parity) ---
@@ -6786,7 +7204,9 @@ class CompositorEngine {
 
         const layer = this.getActiveLayer();
         const bounds = this.selection.bounds || { x: 0, y: 0, width: this.width, height: this.height };
-        layer.ctx.clearRect(bounds.x - layer.x, bounds.y - layer.y, bounds.width, bounds.height);
+        const x = bounds.x - layer.x, y = bounds.y - layer.y;
+        this._drawOnLayer(layer, [x, y, x + bounds.width, y + bounds.height],
+            ctx => ctx.clearRect(x, y, bounds.width, bounds.height));
 
         this.recordHistory('Cut');
         this.render();
@@ -6820,8 +7240,7 @@ class CompositorEngine {
     fillActiveLayer(color) {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx || layer.isGroup) return false;
-        const ctx = layer.ctx;
-        const mask = this.selection ? this.selectionMask() : null;
+        const mask = this.selection ? this._activeMaskForLayer(layer) : null;
         if (mask) {
             this.fillThroughMask(layer, color, mask);
             this.recordHistory('Fill');
@@ -6829,50 +7248,43 @@ class CompositorEngine {
             this.notifyUI();
             return true;
         }
-        ctx.save();
-        ctx.fillStyle = color;
-        if (this.selection && this.selectionPath) {
-            ctx.translate(-layer.x, -layer.y);
-            ctx.fill(this.selectionPath, 'evenodd');
-        } else if (this.selection && this.selection.bounds) {
-            const b = this.selection.bounds;
-            ctx.fillRect(b.x - layer.x, b.y - layer.y, b.width, b.height);
-        } else {
-            ctx.fillRect(0, 0, layer.width, layer.height);
-        }
-        ctx.restore();
+        this._drawOnLayer(layer, null, ctx => {
+            ctx.fillStyle = color;
+            if (this.selection && this.selectionPath) {
+                ctx.translate(-layer.x, -layer.y);
+                ctx.fill(this.selectionPath, 'evenodd');
+            } else if (this.selection && this.selection.bounds) {
+                const b = this.selection.bounds;
+                ctx.fillRect(b.x - layer.x, b.y - layer.y, b.width, b.height);
+            } else {
+                ctx.fillRect(0, 0, layer.width, layer.height);
+            }
+        });
         this.recordHistory('Fill');
         this.render();
         this.notifyUI();
         return true;
     }
 
-    // Blend `color` into the layer weighted by a document mask (soft feathered edges included).
+    // Blend `color` into the layer weighted by a mask of the layer's size (soft feathered edges included).
     fillThroughMask(layer, color, mask) {
         const probe = this.createCanvas(1, 1).getContext('2d');
         probe.fillStyle = color;
         probe.fillRect(0, 0, 1, 1);
         const [cr, cg, cb] = probe.getImageData(0, 0, 1, 1).data;
-        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-        const d = img.data;
-        for (let ly = 0; ly < layer.height; ly++) {
-            const dy = ly + layer.y;
-            if (dy < 0 || dy >= this.height) continue;
-            for (let lx = 0; lx < layer.width; lx++) {
-                const dx = lx + layer.x;
-                if (dx < 0 || dx >= this.width) continue;
-                const a = mask[dy * this.width + dx] / 255;
-                if (a === 0) continue;
-                const i = (ly * layer.width + lx) * 4;
-                const da = d[i + 3] / 255;
-                const outA = a + da * (1 - a);
-                d[i] = Math.round((cr * a + d[i] * da * (1 - a)) / outA);
-                d[i + 1] = Math.round((cg * a + d[i + 1] * da * (1 - a)) / outA);
-                d[i + 2] = Math.round((cb * a + d[i + 2] * da * (1 - a)) / outA);
-                d[i + 3] = Math.round(outA * 255);
-            }
+        const { data: d, at, apply } = this._pixelsToEdit(layer);
+        const selected = at.mask(mask);
+        for (let p = 0, i = 0; p < selected.length; p++, i += 4) {
+            const a = selected[p] / 255;
+            if (a === 0) continue;
+            const da = d[i + 3] / 255;
+            const outA = a + da * (1 - a);
+            d[i] = Math.round((cr * a + d[i] * da * (1 - a)) / outA);
+            d[i + 1] = Math.round((cg * a + d[i + 1] * da * (1 - a)) / outA);
+            d[i + 2] = Math.round((cb * a + d[i + 2] * da * (1 - a)) / outA);
+            d[i + 3] = Math.round(outA * 255);
         }
-        layer.ctx.putImageData(img, 0, 0);
+        apply();
     }
 
     // Copy Merged: the visible composite inside the selection (or the whole canvas).
@@ -7116,8 +7528,8 @@ class CompositorEngine {
     applyAutoLevels(clipPercent = 0.1) {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx || layer.isGroup) return null;
-        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-        const data = img.data;
+        const edit = this._pixelsToEdit(layer);
+        const data = edit.data;
         const b = this.computeAutoLevelsBounds(data, clipPercent);
         const makeLut = (lo, hi) => {
             const range = Math.max(1, hi - lo);
@@ -7128,7 +7540,7 @@ class CompositorEngine {
         const lr = makeLut(b.rBlack, b.rWhite);
         const lg = makeLut(b.gBlack, b.gWhite);
         const lb = makeLut(b.bBlack, b.bWhite);
-        const mask = this._activeMaskForLayer ? this._activeMaskForLayer(layer) : null;
+        const mask = edit.at.mask(this._activeMaskForLayer(layer));
         for (let p = 0, i = 0; i < data.length; p++, i += 4) {
             if (data[i + 3] === 0) continue;
             const w = mask ? mask[p] / 255 : 1;
@@ -7137,7 +7549,7 @@ class CompositorEngine {
             data[i + 1] = Math.round(data[i + 1] * (1 - w) + lg[data[i + 1]] * w);
             data[i + 2] = Math.round(data[i + 2] * (1 - w) + lb[data[i + 2]] * w);
         }
-        layer.ctx.putImageData(img, 0, 0);
+        edit.apply();
         if (layer.tiles) layer.tiles = null;
         this.recordHistory('Auto Levels');
         this.render();
@@ -7148,13 +7560,13 @@ class CompositorEngine {
     applyAutoContrast(clipPercent = 0.1) {
         const layer = this.getActiveLayer();
         if (!layer || !layer.ctx || layer.isGroup) return null;
-        const img = layer.ctx.getImageData(0, 0, layer.width, layer.height);
-        const data = img.data;
+        const edit = this._pixelsToEdit(layer);
+        const data = edit.data;
         const b = this.computeAutoLevelsBounds(data, clipPercent);
         const range = Math.max(1, b.lumWhite - b.lumBlack);
         const lut = new Uint8Array(256);
         for (let i = 0; i < 256; i++) lut[i] = Math.round(Math.max(0, Math.min(1, (i - b.lumBlack) / range)) * 255);
-        const mask = this._activeMaskForLayer ? this._activeMaskForLayer(layer) : null;
+        const mask = edit.at.mask(this._activeMaskForLayer(layer));
         for (let p = 0, i = 0; i < data.length; p++, i += 4) {
             if (data[i + 3] === 0) continue;
             const w = mask ? mask[p] / 255 : 1;
@@ -7163,7 +7575,7 @@ class CompositorEngine {
             data[i + 1] = Math.round(data[i + 1] * (1 - w) + lut[data[i + 1]] * w);
             data[i + 2] = Math.round(data[i + 2] * (1 - w) + lut[data[i + 2]] * w);
         }
-        layer.ctx.putImageData(img, 0, 0);
+        edit.apply();
         if (layer.tiles) layer.tiles = null;
         this.recordHistory('Auto Contrast');
         this.render();

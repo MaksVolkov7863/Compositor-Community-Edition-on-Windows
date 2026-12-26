@@ -1505,3 +1505,57 @@ fn test_live_ffmpeg_movie_probe_frame_extract_and_export() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn test_reads_manifest_written_by_the_page() {
+    // windows/tests/data-safety.test.js checks that the page writes exactly this file.
+    let json = include_str!("fixtures/windows-manifest.json");
+    // `comp_save` receives it through plain serde, which refuses a field given twice.
+    let manifest: CompManifest = serde_json::from_str(json).expect("page manifest");
+    assert_eq!(manifest.uuid, "11111111-2222-4333-8444-555555555555");
+    assert_eq!(manifest.active_layer_uuid.as_deref(), Some("layer_a"));
+    assert_eq!(manifest.layers[1].uuid, "layer_a");
+    assert!(!manifest.layers[1].visible);
+    assert_eq!(manifest.layers[1].parent_id.as_deref(), Some("group"));
+}
+
+#[test]
+fn test_loads_files_carrying_both_names_of_a_field() {
+    let dir = std::env::temp_dir().join(format!("comp-aliases-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{"format":"com.compositor.project","version":9,"width":4,"height":4,
+            "documentID":"doc","uuid":"old","activeLayerID":"a","activeLayerUUID":"old",
+            "layers":[{"id":"a","uuid":"old","name":"L","isVisible":false,"visible":true}]}"#,
+    )
+    .unwrap();
+    let loaded = CompPackage::load(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let manifest = loaded.expect("both names").manifest;
+    assert_eq!(manifest.uuid, "doc");
+    assert_eq!(manifest.layers[0].uuid, "a");
+    assert!(!manifest.layers[0].visible);
+    assert!(!manifest.has_unknown_metadata());
+}
+
+#[test]
+fn test_masks_are_saved_as_plain_gray() {
+    use compositor_format::raster::mask_to_gray_png;
+    use compositor_format::{decode_image_bytes, encode_png};
+    // Opaque gray, and the older Windows form with the coverage in alpha
+    for rgba in [
+        [0, 0, 0, 255, 128, 128, 128, 255],
+        [255, 255, 255, 0, 255, 255, 255, 128],
+    ] {
+        let png = mask_to_gray_png(&encode_png(&rgba, 2, 1).unwrap()).unwrap();
+        assert_eq!(
+            (png[24], png[25]),
+            (8, 0),
+            "8 bits, grayscale without alpha"
+        );
+        let decoded = decode_image_bytes(&png, "png").unwrap();
+        assert_eq!(decoded.rgba, [0, 0, 0, 255, 128, 128, 128, 255]);
+        assert_eq!(mask_to_gray_png(&png).unwrap(), png, "left alone");
+    }
+}

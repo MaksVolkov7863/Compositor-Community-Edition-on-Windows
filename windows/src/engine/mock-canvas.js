@@ -58,6 +58,9 @@ function createMockCanvas(w, h) {
     };
 
     let currentPath = null;
+    // Scale and offset from setTransform. Shapes and rectangles follow it; rotation is not supported.
+    let view = [1, 1, 0, 0];
+    const placed = (x, y, rw, rh) => [x * view[0] + view[2], y * view[1] + view[3], rw * view[0], rh * view[1]];
     const ctxObj = {
         fillStyle: '#000000',
         strokeStyle: '#000000',
@@ -75,9 +78,11 @@ function createMockCanvas(w, h) {
         translate: () => {},
         rotate: () => {},
         scale: () => {},
+        setTransform: (a = 1, b = 0, c = 0, d = 1, e = 0, f = 0) => { view = [a, d, e, f]; },
         setLineDash: () => {},
 
         fillRect: (x, y, rw, rh) => {
+            [x, y, rw, rh] = placed(x, y, rw, rh);
             let rx = Math.floor(x);
             let ry = Math.floor(y);
             let rwidth = Math.ceil(rw);
@@ -105,6 +110,7 @@ function createMockCanvas(w, h) {
         },
 
         clearRect: (x, y, rw, rh) => {
+            [x, y, rw, rh] = placed(x, y, rw, rh);
             let rx = Math.floor(x);
             let ry = Math.floor(y);
             let rwidth = Math.ceil(rw);
@@ -138,8 +144,9 @@ function createMockCanvas(w, h) {
             if (currentPath.type === 'rect') {
                 ctxObj.fillRect(currentPath.x, currentPath.y, currentPath.rw, currentPath.rh);
             } else if (currentPath.type === 'roundRect') {
-                const { x, y, rw, rh, rad } = currentPath;
-                const r = Math.min(rad, Math.min(rw, rh) / 2);
+                const { rad } = currentPath;
+                const [x, y, rw, rh] = placed(currentPath.x, currentPath.y, currentPath.rw, currentPath.rh);
+                const r = Math.min(rad * view[0], Math.min(rw, rh) / 2);
                 for (let py = Math.max(0, Math.floor(y)); py < Math.min(bufH, Math.ceil(y + rh)); py++) {
                     for (let px = Math.max(0, Math.floor(x)); px < Math.min(bufW, Math.ceil(x + rw)); px++) {
                         let inCorner = false;
@@ -161,7 +168,7 @@ function createMockCanvas(w, h) {
                     }
                 }
             } else if (currentPath.type === 'ellipse') {
-                const { cx, cy, rx, ry } = currentPath;
+                const [cx, cy, rx, ry] = placed(currentPath.cx, currentPath.cy, currentPath.rx, currentPath.ry);
                 for (let py = Math.max(0, Math.floor(cy - ry)); py <= Math.min(bufH - 1, Math.ceil(cy + ry)); py++) {
                     for (let px = Math.max(0, Math.floor(cx - rx)); px <= Math.min(bufW - 1, Math.ceil(cx + rx)); px++) {
                         const normX = (px - cx) / Math.max(1, rx);

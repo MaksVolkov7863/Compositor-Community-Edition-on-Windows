@@ -7,9 +7,7 @@ use crate::{
     camera_raw::{apply_camera_raw_full, CameraRawSettings},
     curves::CurvesSettings,
     effects::{
-        apply_color_overlay, apply_drop_shadow, apply_fill_opacity, apply_inner_glow,
-        apply_inner_shadow, apply_outer_glow, apply_stroke, ColorOverlayEffect, GlowEffect,
-        ShadowEffect, StrokeEffect,
+        apply_effect_stack, ColorOverlayEffect, EffectStack, GlowEffect, ShadowEffect, StrokeEffect,
     },
     filters::{
         adjust_brightness_contrast, apply_add_noise, apply_bloom_glow, apply_dither,
@@ -106,6 +104,18 @@ pub struct LayerEffectsSpec {
 }
 
 impl LayerEffectsSpec {
+    fn stack(&self) -> EffectStack {
+        EffectStack {
+            drop_shadow: self.drop_shadow,
+            outer_glow: self.outer_glow,
+            stroke: self.stroke,
+            color_overlay: self.color_overlay,
+            inner_glow: self.inner_glow,
+            inner_shadow: self.inner_shadow,
+            fill_opacity: self.fill_opacity,
+        }
+    }
+
     pub fn has_complex_effect(&self) -> bool {
         self.outer_glow
             .is_some_and(|e| e.enabled && e.size > 0.0 && e.opacity > 0.0)
@@ -133,7 +143,7 @@ impl LayerEffectsSpec {
         let mut pad = 0.0f32;
         if let Some(og) = self.outer_glow {
             if og.enabled && og.opacity > 0.0 && og.size > 0.0 {
-                pad = pad.max(og.size * 3.0);
+                pad = pad.max(og.size * 1.5);
             }
         }
         if let Some(st) = self.stroke {
@@ -143,10 +153,15 @@ impl LayerEffectsSpec {
         }
         if let Some(ds) = self.drop_shadow {
             if ds.enabled && ds.opacity > 0.0 {
-                pad = pad.max(ds.distance.abs() + ds.blur * 3.0);
+                pad = pad.max(ds.distance.abs() + ds.blur * 1.5);
             }
         }
-        pad.ceil().clamp(0.0, 256.0) as u32
+        // A blur of `n` pixels has a deviation of n / 2 and ends at three of them
+        if pad > 0.0 {
+            pad.ceil().min(8192.0) as u32 + 2
+        } else {
+            0
+        }
     }
 }
 
@@ -333,7 +348,7 @@ impl Timeline {
         self.effect_cache.len()
     }
 
-    fn hash_effect_key(plane: &Plane, fx: &LayerEffectsSpec) -> u64 {
+    fn hash_effect_key(plane: &Plane, mask: Option<&Plane>, fx: &LayerEffectsSpec) -> u64 {
         // Deterministic FNV-1a 64-bit hash over plane geometry, tile IDs, and effect JSON.
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         let mix = |h: &mut u64, bytes: &[u8]| {
@@ -346,6 +361,12 @@ impl Timeline {
         mix(&mut h, &plane.height.to_le_bytes());
         for &tid in &plane.tiles {
             mix(&mut h, &tid.to_le_bytes());
+        }
+        if let Some(mask) = mask {
+            mix(&mut h, b"mask");
+            for &tid in &mask.tiles {
+                mix(&mut h, &tid.to_le_bytes());
+            }
         }
         if let Ok(json) = serde_json::to_vec(fx) {
             mix(&mut h, &json);
@@ -374,13 +395,29 @@ impl Timeline {
             let Some(src_plane) = spec.planes.get(layer.pixels).cloned() else {
                 continue;
             };
-            let key = Self::hash_effect_key(&src_plane, fx);
+            // A mask that lies exactly on its layer. One placed apart still hides the finished result.
+            let mask = layer
+                .mask
+                .filter(|_| {
+                    layer.mask_size.is_none()
+                        && layer.mask_offset == layer.offset
+                        && layer.mask_rotation_deg == 0.0
+                        && !layer.mask_flip_x
+                        && !layer.mask_flip_y
+                })
+                .and_then(|m| spec.planes.get(m).cloned());
+            let key = Self::hash_effect_key(&src_plane, mask.as_ref(), fx);
             let cached = if let Some(hit) = self.effect_cache.get(&key).cloned() {
                 hit
             } else {
-                let pad = fx.outer_padding();
-                let pw = src_plane.width as usize;
-                let ph = src_plane.height as usize;
+                let mut pad = fx.outer_padding();
+                // Huge shadows of huge layers are cut off sooner than they fill the memory
+                while pad > 256
+                    && u64::from(src_plane.width + pad * 2) * u64::from(src_plane.height + pad * 2)
+                        > 200_000_000
+                {
+                    pad = pad * 3 / 4;
+                }
                 let out_w = src_plane.width + pad * 2;
                 let out_h = src_plane.height + pad * 2;
                 let out_w_usize = out_w as usize;
@@ -397,29 +434,24 @@ impl Timeline {
                     }
                 }
 
-                // Render layer effects in canonical order using Rayon functions from `crate::effects`.
-                if let Some(ds) = fx.drop_shadow {
-                    apply_drop_shadow(&mut buf, out_w, out_h, &ds);
+                if let Some(mask) = &mask {
+                    // Effects follow the part of the layer its mask shows
+                    for (tid, tx, ty, tw, th) in mask.layout() {
+                        let Some(tile) = tiles.get(&tid) else {
+                            continue;
+                        };
+                        for row in 0..th {
+                            let start =
+                                ((ty + row + pad as usize) * out_w_usize + (tx + pad as usize)) * 4;
+                            let line = &mut buf[start..start + tw * 4];
+                            let cover = &tile[row * tw * 4..(row + 1) * tw * 4];
+                            for (px, m) in line.chunks_exact_mut(4).zip(cover.chunks_exact(4)) {
+                                px[3] = ((px[3] as u32 * m[3] as u32 + 127) / 255) as u8;
+                            }
+                        }
+                    }
                 }
-                if let Some(og) = fx.outer_glow {
-                    apply_outer_glow(&mut buf, out_w, out_h, &og);
-                }
-                if let Some(st) = fx.stroke {
-                    apply_stroke(&mut buf, out_w, out_h, &st);
-                }
-                if let Some(is) = fx.inner_shadow {
-                    apply_inner_shadow(&mut buf, out_w, out_h, &is);
-                }
-                if let Some(ig) = fx.inner_glow {
-                    apply_inner_glow(&mut buf, out_w, out_h, &ig);
-                }
-                if let Some(co) = fx.color_overlay {
-                    apply_color_overlay(&mut buf, &co);
-                }
-                if let Some(fill_op) = fx.fill_opacity {
-                    apply_fill_opacity(&mut buf, fill_op);
-                }
-                let _ = (pw, ph);
+                apply_effect_stack(&mut buf, out_w, out_h, &fx.stack());
 
                 // Tile the baked effect plane for standard CPU + WGSL compositing.
                 let cols = out_w_usize.div_ceil(TILE_SIZE);
@@ -476,6 +508,9 @@ impl Timeline {
             layer.offset[1] -= cached.pad as f32;
             layer.color_overlay = None;
             layer.effects = None;
+            if mask.is_some() {
+                layer.mask = None;
+            }
         }
         spec.scene = Some(scene);
     }

@@ -73,6 +73,27 @@ pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Forma
     Ok(out.into_inner())
 }
 
+/// A layer mask as macOS stores it: an 8-bit grayscale PNG without alpha, white reveals.
+/// A picture with transparency holds the coverage in its alpha channel (older Windows files).
+/// Files that already have that format are returned unchanged.
+pub fn mask_to_gray_png(png: &[u8]) -> Result<Vec<u8>, FormatError> {
+    let img = image::load_from_memory_with_format(png, ImageFormat::Png)?;
+    if img.color() == image::ColorType::L8 {
+        return Ok(png.to_vec());
+    }
+    let rgba = img.to_rgba8();
+    let gray = if rgba.pixels().any(|p| p[3] < 255) {
+        image::GrayImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            image::Luma([rgba.get_pixel(x, y)[3]])
+        })
+    } else {
+        img.to_luma8()
+    };
+    let mut out = Cursor::new(Vec::new());
+    gray.write_to(&mut out, ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
 pub fn encode_tiff(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, FormatError> {
     let img = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
         FormatError::Validation("RGBA buffer size does not match dimensions".into())

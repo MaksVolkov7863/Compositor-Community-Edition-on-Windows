@@ -43,7 +43,7 @@ pub use filters::{
 pub use filters_v2::{
     apply_black_and_white, apply_color_balance, apply_lens_correction, apply_pixelate,
     apply_progressive_blur, apply_reduce_noise, apply_retro_print, apply_rgb_split,
-    apply_rim_light, apply_tonal_contrast,
+    apply_rim_light, apply_rim_light_scaled, apply_tonal_contrast,
 };
 pub use lens::{
     apply_anamorphic_flare, apply_bokeh, apply_lens_effects, apply_mist, apply_prism,
@@ -56,7 +56,8 @@ pub use selection::{
 };
 pub use tile::{Tile, TileCoord, TileMap, TILE_BYTES, TILE_SIZE};
 pub use tools::{
-    apply_blur_brush, apply_clone_stamp, apply_content_aware_fill, apply_spot_healing,
-    blend_with_selection_mask, calculate_trim_rect, magic_wand_select, resize_rgba_bilinear,
+    apply_blur_brush, apply_blur_brush_reaching, apply_clone_stamp, apply_content_aware_fill,
+    apply_spot_healing, blend_with_selection_mask, calculate_trim_rect, magic_wand_select,
+    resize_rgba_bilinear,
 };
 pub use warp::{DistortWarp, Homography};

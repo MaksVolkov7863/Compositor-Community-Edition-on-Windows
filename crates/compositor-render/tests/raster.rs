@@ -811,3 +811,62 @@ fn gpu_benchmarks_4k_and_8k_banded_compositing() {
         println!("Benchmark 8K (7680x4320, 4 layers, banded GPU): {elapsed_ms:.2} ms");
     }
 }
+
+#[test]
+fn a_shadow_follows_the_part_a_mask_shows() {
+    use compositor_render::effects::ShadowEffect;
+    use compositor_render::raster::LayerEffectsSpec;
+    let (w, h) = (32usize, 32usize);
+    let photo = [100u8, 100, 100, 255].repeat(w * h);
+    // Only a square in the middle is shown
+    let mut mask = vec![0u8; w * h * 4];
+    for y in 12..20 {
+        for x in 12..20 {
+            mask[(y * w + x) * 4..][..4].fill(255);
+        }
+    }
+    let plane = |id| Plane {
+        width: w as u32,
+        height: h as u32,
+        tiles: vec![id],
+    };
+    let layer = Layer {
+        pixels: 0,
+        mask: Some(1),
+        opacity: 1.0,
+        effects: Some(LayerEffectsSpec {
+            drop_shadow: Some(ShadowEffect {
+                angle: 180.0,
+                distance: 6.0,
+                blur: 0.0,
+                red: 1.0,
+                green: 0.0,
+                blue: 0.0,
+                opacity: 1.0,
+                enabled: true,
+            }),
+            ..LayerEffectsSpec::default()
+        }),
+        ..Layer::default()
+    };
+    let mut t = Timeline::default();
+    t.commit(
+        Revision {
+            id: 1,
+            width: w as u32,
+            height: h as u32,
+            planes: vec![plane(1), plane(2)],
+            scene: Some(vec![layer]),
+            retain: vec![],
+            uploads: vec![(1, photo.len()), (2, mask.len())],
+        },
+        &[photo, mask].concat(),
+    )
+    .unwrap();
+    let (frame, _) = t.get(1).unwrap().composite(false).unwrap();
+    let at = |x: usize, y: usize| &frame[(y * w + x) * 4..][..4];
+    assert_eq!(at(15, 15), [100, 100, 100, 255]);
+    assert_eq!(at(23, 15), [255, 0, 0, 255], "the shadow, outside the mask");
+    assert_eq!(at(8, 15), [0; 4]);
+    assert_eq!(at(28, 15), [0; 4]);
+}

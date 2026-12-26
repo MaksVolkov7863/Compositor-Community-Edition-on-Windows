@@ -59,6 +59,9 @@ fn sample_bilinear_rgba(src: &[u8], width: usize, height: usize, x: f32, y: f32)
     out
 }
 
+/// Far above what the tools offer: a brush grows with the original of a layer shown scaled down.
+const MAX_RADIUS: f32 = 8192.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct StrokePoint {
     pub x: f32,
@@ -109,7 +112,7 @@ pub fn apply_pen_stroke(
         return;
     }
 
-    let r_base = base_radius.clamp(0.5, 200.0);
+    let r_base = base_radius.clamp(0.5, MAX_RADIUS);
     let hard = hardness.clamp(0.0, 1.0);
     let ts = taper_start.clamp(0.0, 0.45);
     let te = taper_end.clamp(0.0, 0.45);
@@ -194,7 +197,7 @@ pub fn apply_pencil_stroke(
         return;
     }
 
-    let r_base = radius.clamp(0.5, 120.0);
+    let r_base = radius.clamp(0.5, MAX_RADIUS);
     let grain_amt = grain.clamp(0.0, 1.0);
     let op = opacity.clamp(0.01, 1.0);
 
@@ -261,7 +264,7 @@ pub fn apply_smudge_stroke(
         return;
     }
 
-    let rad = radius.clamp(1.0, 150.0);
+    let rad = radius.clamp(1.0, MAX_RADIUS);
     let r_i = rad.ceil() as isize;
     let diam = (r_i * 2 + 1) as usize;
     let str_amt = strength.clamp(0.05, 0.98);
@@ -361,7 +364,7 @@ pub fn apply_liquify_dab(
 ) {
     let w = width as usize;
     let h = height as usize;
-    let rad = radius.clamp(2.0, 400.0);
+    let rad = radius.clamp(2.0, MAX_RADIUS);
     let str_amt = strength.clamp(0.01, 1.0);
     if w == 0 || h == 0 || pixels.len() < w * h * 4 {
         return;

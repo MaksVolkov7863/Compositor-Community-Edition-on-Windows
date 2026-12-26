@@ -249,14 +249,20 @@ pub fn apply_bokeh(
 ) {
     let w = width as usize;
     let h = height as usize;
-    let r = radius.clamp(0.5, 24.0);
+    let r = radius.clamp(0.5, 1024.0);
     if w == 0 || h == 0 || pixels.len() < w * h * 4 {
         return;
     }
 
     // Build sparse aperture tap offsets (dx, dy) inside the chosen bokeh shape
     let r_i = r.ceil() as isize;
-    let step = if r_i > 10 { 2 } else { 1 };
+    let step = if r_i > 24 {
+        (r_i as usize).div_ceil(12)
+    } else if r_i > 10 {
+        2
+    } else {
+        1
+    };
     let mut taps: Vec<(isize, isize)> = Vec::new();
     for dy in (-r_i..=r_i).step_by(step) {
         for dx in (-r_i..=r_i).step_by(step) {
@@ -286,7 +292,11 @@ pub fn apply_bokeh(
         return;
     }
 
-    let src = pixels.to_vec();
+    let mut src = pixels.to_vec();
+    if step > 2 {
+        // Taps this far apart would miss what lies between them
+        apply_gaussian_blur(&mut src, width, height, step as f32, false);
+    }
     let thresh = threshold.clamp(0.0, 1.0);
     let hl_boost = boost.clamp(0.0, 2.0);
 
@@ -369,7 +379,7 @@ pub fn apply_mist(
             }
         });
 
-    apply_gaussian_blur(&mut glow, width, height, radius.clamp(1.0, 64.0), false);
+    apply_gaussian_blur(&mut glow, width, height, radius.clamp(1.0, 8192.0), false);
 
     // Screen-blend the mist layer back onto the image
     pixels
@@ -464,7 +474,7 @@ pub fn apply_anamorphic_flare(
     let w = width as usize;
     let h = height as usize;
     let amt = intensity.clamp(0.0, 2.5);
-    let len = streak_length.round().clamp(4.0, 200.0) as isize;
+    let len = streak_length.round().clamp(4.0, 8192.0) as isize;
     if w == 0 || h == 0 || pixels.len() < w * h * 4 || amt < 1e-3 {
         return;
     }
@@ -538,7 +548,7 @@ pub fn apply_starburst(
     let h = height as usize;
     let amt = intensity.clamp(0.0, 2.5);
     let ray_pairs = (points / 2).clamp(2, 6);
-    let len = length.round().clamp(4.0, 120.0) as isize;
+    let len = length.round().clamp(4.0, 8192.0) as isize;
     if w == 0 || h == 0 || pixels.len() < w * h * 4 || amt < 1e-3 {
         return;
     }

@@ -222,6 +222,10 @@ pub fn apply_gaussian_blur(
     if w == 0 || h == 0 || radius <= 0.05 {
         return;
     }
+    if radius >= 96.0 {
+        wide_gaussian_blur(pixels, w, h, radius / 2.0, preserve_transparency);
+        return;
+    }
 
     let sigma = (radius / 2.0).max(0.5);
     let k_radius = (sigma * 3.0).ceil() as isize;
@@ -282,6 +286,96 @@ pub fn apply_gaussian_blur(
                 row_out[out_idx + 2] = acc[2].clamp(0.0, 255.0).round() as u8;
                 if !preserve_transparency {
                     row_out[out_idx + 3] = acc[3].clamp(0.0, 255.0).round() as u8;
+                }
+            }
+        });
+}
+
+/// A blur this wide leaves no fine detail, so it is made on a reduced copy and enlarged again.
+/// That keeps its cost the same however wide it is.
+fn wide_gaussian_blur(
+    pixels: &mut [u8],
+    w: usize,
+    h: usize,
+    sigma: f32,
+    preserve_transparency: bool,
+) {
+    let factor = (sigma / 12.0).floor().max(1.0) as usize;
+    let sw = w.div_ceil(factor);
+    let sh = h.div_ceil(factor);
+
+    let mut small = vec![[0.0f32; 4]; sw * sh];
+    small
+        .par_chunks_exact_mut(sw)
+        .enumerate()
+        .for_each(|(sy, row)| {
+            let (y0, y1) = (sy * h / sh, (sy + 1) * h / sh);
+            for (sx, out) in row.iter_mut().enumerate() {
+                let (x0, x1) = (sx * w / sw, (sx + 1) * w / sw);
+                for y in y0..y1 {
+                    for px in pixels[(y * w + x0) * 4..(y * w + x1) * 4].chunks_exact(4) {
+                        for c in 0..4 {
+                            out[c] += px[c] as f32;
+                        }
+                    }
+                }
+                let count = ((y1 - y0) * (x1 - x0)) as f32;
+                out.iter_mut().for_each(|v| *v /= count);
+            }
+        });
+
+    let kernel = |sigma: f32| -> Vec<f32> {
+        let reach = (sigma * 3.0).ceil() as isize;
+        let weights: Vec<f32> = (-reach..=reach)
+            .map(|k| (-((k * k) as f32) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let sum: f32 = weights.iter().sum();
+        weights.iter().map(|v| v / sum).collect()
+    };
+    let blur = |src: &[[f32; 4]], kernel: &[f32], vertical: bool| -> Vec<[f32; 4]> {
+        let reach = (kernel.len() / 2) as isize;
+        let mut out = vec![[0.0f32; 4]; src.len()];
+        out.par_chunks_exact_mut(sw)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, px) in row.iter_mut().enumerate() {
+                    for (k, weight) in kernel.iter().enumerate() {
+                        let shift = k as isize - reach;
+                        let from = if vertical {
+                            (y as isize + shift).clamp(0, sh as isize - 1) as usize * sw + x
+                        } else {
+                            y * sw + (x as isize + shift).clamp(0, sw as isize - 1) as usize
+                        };
+                        for c in 0..4 {
+                            px[c] += src[from][c] * weight;
+                        }
+                    }
+                }
+            });
+        out
+    };
+    let across = blur(&small, &kernel(sigma * sw as f32 / w as f32), false);
+    let small = blur(&across, &kernel(sigma * sh as f32 / h as f32), true);
+
+    let place = |v: usize, size: usize, reduced: usize| {
+        let at = ((v as f32 + 0.5) * reduced as f32 / size as f32 - 0.5)
+            .clamp(0.0, (reduced - 1) as f32);
+        let low = at as usize;
+        (low, (low + 1).min(reduced - 1), at - low as f32)
+    };
+    pixels
+        .par_chunks_exact_mut(w * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let (y0, y1, ty) = place(y, h, sh);
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let (x0, x1, tx) = place(x, w, sw);
+                let (a, b) = (small[y0 * sw + x0], small[y0 * sw + x1]);
+                let (c, d) = (small[y1 * sw + x0], small[y1 * sw + x1]);
+                for i in 0..if preserve_transparency { 3 } else { 4 } {
+                    let top = a[i] + (b[i] - a[i]) * tx;
+                    let bottom = c[i] + (d[i] - c[i]) * tx;
+                    px[i] = (top + (bottom - top) * ty).round().clamp(0.0, 255.0) as u8;
                 }
             }
         });
@@ -778,4 +872,55 @@ pub fn apply_gradient_map(pixels: &mut [u8], gradient_lut: &[[u8; 3]; 256]) {
         px[1] = rgb[1];
         px[2] = rgb[2];
     });
+}
+
+#[cfg(test)]
+mod wide_blur_tests {
+    use super::*;
+
+    // The plain blur, one weight for every pixel in reach, on one row
+    fn exact(row: &[f32], sigma: f32) -> Vec<f32> {
+        let reach = (sigma * 3.0).ceil() as isize;
+        let weight = |k: isize| (-((k * k) as f32) / (2.0 * sigma * sigma)).exp();
+        let sum: f32 = (-reach..=reach).map(weight).sum();
+        (0..row.len() as isize)
+            .map(|x| {
+                (-reach..=reach)
+                    .map(|k| row[(x + k).clamp(0, row.len() as isize - 1) as usize] * weight(k))
+                    .sum::<f32>()
+                    / sum
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wide_blur_matches_the_plain_one() {
+        let (w, h) = (701usize, 40usize);
+        // Fine stripes, but not at the ends: beyond them the plain blur repeats the last pixel,
+        // the wide one the mean of the last few
+        let row: Vec<f32> = (0..w)
+            .map(|x| match x {
+                200..=429 => 255.0,
+                20..=680 => (x % 2) as f32 * 60.0,
+                _ => 30.0,
+            })
+            .collect();
+        let source: Vec<u8> = (0..h)
+            .flat_map(|_| row.iter().flat_map(|&v| [v as u8, 0, v as u8, 255]))
+            .collect();
+        for radius in [96.0f32, 150.0, 400.0] {
+            let mut px = source.clone();
+            apply_gaussian_blur(&mut px, w as u32, h as u32, radius, true);
+            let want = exact(&row, radius / 2.0);
+            for x in 0..w {
+                let got = px[(20 * w + x) * 4] as f32;
+                assert!(
+                    (got - want[x]).abs() <= 2.5,
+                    "radius {radius}, x {x}: {got} against {}",
+                    want[x]
+                );
+            }
+            assert!(px.chunks_exact(4).all(|p| p[3] == 255));
+        }
+    }
 }

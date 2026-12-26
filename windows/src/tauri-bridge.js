@@ -58,6 +58,14 @@
         minimizeWindow: () => invoke('window_minimize'),
         maximizeWindow: () => invoke('window_maximize'),
         closeWindow: () => invoke('window_close'),
+        // The window stays open until `mayClose` resolves true
+        guardClose: async (mayClose) => {
+            await listen('close-requested', async () => {
+                invoke('window_close_seen');
+                if (await mayClose()) await invoke('window_close_confirmed');
+            });
+            await invoke('window_guard_close');
+        },
 
         openFileDialog: (options) => invoke('dialog_open_file', { options: options || null }),
         saveFileDialog: (options) => invoke('dialog_save_file', { options: options || null }),
@@ -163,6 +171,14 @@
         },
         loadComp: (filePath) => invoke('comp_load', { filePath }),
         saveComp: (filePath, manifest, assets) => invoke('comp_save', { filePath, manifest, assets }),
+        exportMacProject: (filePath, name, manifest, assets) => invoke('export_mac_project', { filePath, name, manifest, assets }),
+        recovery: {
+            save: (id, title, manifest, assets, { filePath = null, writtenHere = false } = {}) =>
+                invoke('recovery_save', { id, title, manifest, assets, filePath, writtenHere }),
+            list: () => invoke('recovery_list'),
+            load: (session, id) => invoke('recovery_load', { session, id }),
+            discard: (session, id) => invoke('recovery_discard', { session, id })
+        },
         inspectPsd: (filePath) => invoke('psd_inspect', { filePath }),
 
         decodePsdLayers: async (filePath) => {
@@ -384,8 +400,8 @@
         applyRetroPrint: (rgba, width, height, dotSize = 6, inkWear = 0.2, grain = 0.15, glow = 0.1, mask = null) =>
             invokeRawFilter(rgba, { op: 'retro_print', width, height, dotSize, inkWear, grain, glow }, mask),
 
-        applyRimLight: (rgba, width, height, angleDeg = 0, widthPx = 8, intensity = 65, color = [255, 240, 220], mask = null) =>
-            invokeRawFilter(rgba, { op: 'rim_light', width, height, angleDeg, widthPx, intensity, color }, mask),
+        applyRimLight: (rgba, width, height, angleDeg = 0, widthPx = 8, intensity = 65, color = [255, 240, 220], mask = null, scale = 1) =>
+            invokeRawFilter(rgba, { op: 'rim_light', width, height, angleDeg, widthPx, intensity, color, scale }, mask),
 
         applyLensCorrection: (rgba, width, height, distortion = 0, chromatic = 0, vignette = 0, mask = null) =>
             invokeRawFilter(rgba, { op: 'lens_correction', width, height, distortion, chromatic, vignette }, mask),
@@ -478,8 +494,8 @@
             invokeRawFilter(rgba, { op: 'inner_shadow', width, height, effect }),
         magicWand: async (rgba, width, height, startX, startY, tolerance = 32, contiguous = true) =>
             new Uint8Array((await invokeRawFilter(rgba, { op: 'wand', width, height, startX, startY, tolerance, contiguous })).buffer),
-        applyBlurBrush: (rgba, width, height, cx, cy, radius = 20, strength = 0.8) =>
-            invokeRawFilter(rgba, { op: 'blur_brush', width, height, cx, cy, radius, strength }),
+        applyBlurBrush: (rgba, width, height, cx, cy, radius = 20, strength = 0.8, reach = 1) =>
+            invokeRawFilter(rgba, { op: 'blur_brush', width, height, cx, cy, radius, strength, reach }),
         applySpotHealing: (rgba, width, height, cx, cy, radius = 12) =>
             invokeRawFilter(rgba, { op: 'healing', width, height, cx, cy, radius }),
         applyContentAwareFill: (rgba, mask, width, height, iterations = 24) =>

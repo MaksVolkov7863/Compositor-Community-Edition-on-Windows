@@ -4,6 +4,7 @@ pub mod cmyk;
 pub mod comp;
 pub mod gif_anim;
 pub mod heic;
+pub mod mac_export;
 pub mod movie;
 pub mod pdf_import;
 pub mod psd;
@@ -27,6 +28,7 @@ pub use comp::{
 };
 pub use gif_anim::{decode_gif_frames, encode_gif_frames, DecodedGif, GifFrame};
 pub use heic::decode_heic_file;
+pub use mac_export::{mac_project, mac_project_zip, MacProject};
 pub use movie::{
     build_movie_export_args, export_movie_processed, extract_movie_frame, parse_ffprobe_json,
     probe_movie, MovieCropRect, MovieExportOptions, MovieFrame, MovieLayerMeta, MovieProbeInfo,

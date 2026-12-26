@@ -8,6 +8,9 @@ if (typeof require !== 'undefined') {
     } catch (_) {}
 }
 
+const layerSource = typeof require !== 'undefined'
+    ? require('./engine/layer-source.js') : globalThis.LayerSource;
+
 class ProjectStore {
     static createCanvas(w, h) {
         if (typeof document !== 'undefined' && document.createElement) {
@@ -32,6 +35,63 @@ class ProjectStore {
             }),
             toDataURL: () => 'data:image/png;base64,'
         };
+    }
+
+    // A frame's displayed pixels and its picture. Frame arrays are never written into, so a frame
+    // that didn't change isn't encoded again.
+    static encodeFrame(layer, frame, original) {
+        const bytes = frame.rgba;
+        if (!bytes || bytes.length !== layer.width * layer.height * 4) throw new Error('GIF frame dimensions changed');
+        const known = this.encodedFrames.get(bytes);
+        if (known && known.original === original?.width) return known;
+        let binary = '';
+        for (let j = 0; j < bytes.length; j += 32768) {
+            binary += String.fromCharCode(...bytes.subarray(j, j + 32768));
+        }
+        const canvas = this.createCanvas(layer.width, layer.height);
+        const source = layerSource.putFrame(canvas, frame);
+        const result = {
+            rgba: btoa(binary),
+            png: layerSource.png(canvas, original ? source : null),
+            original: original?.width
+        };
+        this.encodedFrames.set(bytes, result);
+        return result;
+    }
+
+    static encodedFrames = new WeakMap();
+
+    // What a file is written from: an engine or a background tab's state
+    static projectOf(state) {
+        return {
+            uuid: state.documentUUID,
+            sourceVersion: state.sourceVersion,
+            extraMetadata: state.extraMetadata,
+            hasUnsupportedMetadata: state.hasUnsupportedMetadata,
+            width: state.width,
+            height: state.height,
+            resolution: state.resolution,
+            activeLayerId: state.activeLayerId,
+            guides: state.guides,
+            layers: state.layers
+        };
+    }
+
+    // The canvas gets the displayed size; the file's own pixels stay in `pixelSource`.
+    static placeImage(layer, image, png) {
+        if (layer.effects) layer.effects = this.scaledEffects(layer.effects, 1 / this.pictureScale(layer, image));
+        layer.canvas = this.createCanvas(layer.width, layer.height);
+        const { ctx, source } = layerSource.place(layer.canvas, image, png);
+        layer.ctx = ctx;
+        layer.pixelSource = png ? source : null;
+    }
+
+    static placeMask(layer, image, png) {
+        layer.maskCanvas = this.createCanvas(layer.width, layer.height);
+        const coverage = layerSource.maskCoverage(image, (w, h) => this.createCanvas(w, h));
+        const { ctx, source } = layerSource.place(layer.maskCanvas, coverage, png, true);
+        layer.maskCtx = ctx;
+        layer.maskPixelSource = source;
     }
 
     static generateUUID() {
@@ -77,6 +137,71 @@ class ProjectStore {
             (l._extra && Object.keys(l._extra).length > 0) ||
             (typeof l.imageFile === 'string' && l.imageFile.toLowerCase().endsWith('.exr'))
         );
+    }
+
+    // The file holds a text's color as fractions, the editor as #rrggbb
+    static colorFractions(text) {
+        let hex = /^#([0-9a-f]{3}|[0-9a-f]{6})\b/i.exec(text.color || '')?.[1];
+        if (hex?.length === 3) hex = hex.replace(/./g, '$&$&');
+        const at = i => hex ? parseInt(hex.slice(i, i + 2), 16) / 255 : 0;
+        return { red: at(0), green: at(2), blue: at(4) };
+    }
+
+    static textFrom(text) {
+        const part = v => Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 255).toString(16).padStart(2, '0');
+        return {
+            content: text.content || 'Text',
+            font: text.fontName || 'Segoe UI',
+            fontSize: text.fontSize || 48,
+            // Older files from Windows have none
+            color: text.red === undefined ? undefined : `#${part(text.red)}${part(text.green)}${part(text.blue)}`,
+            alignment: String(text.alignment || 'left').toLowerCase(),
+            tracking: text.tracking || 0,
+            leading: text.leading || 0,
+            boxSize: text.boxSize || null,
+            colorRuns: text.colorRuns || null,
+            fontRuns: text.fontRuns || null
+        };
+    }
+
+    // Sizes in effects by `factor`
+    static scaledEffects(effects, factor) {
+        const result = {};
+        for (const [name, effect] of Object.entries(effects)) {
+            result[name] = effect;
+            if (factor === 1 || !effect || typeof effect !== 'object') continue;
+            result[name] = { ...effect };
+            for (const key of ['size', 'distance', 'blur']) {
+                if (typeof effect[key] === 'number') result[name][key] = effect[key] * factor;
+            }
+        }
+        return result;
+    }
+
+    // How many pixels of a layer's saved picture make one displayed pixel. The file counts effects
+    // in the picture's pixels, as the Mac does, the editor in displayed ones.
+    static pictureScale(layer, picture) {
+        if (!picture || !layer.width || !layer.height) return 1;
+        const width = picture.naturalWidth || picture.width, height = picture.naturalHeight || picture.height;
+        const scale = Math.sqrt(width / layer.width * height / layer.height);
+        return Number.isFinite(scale) && scale > 0 ? scale : 1;
+    }
+
+    static effectsFrom(effects) {
+        const { fill, shadow, ...rest } = effects || {};
+        // The Mac's name for it
+        if (shadow) rest.dropShadow = shadow;
+        const result = { effects: Object.keys(rest).length ? rest : null };
+        if (fill && fill.enabled !== false && typeof fill.opacity === 'number') result.fillOpacity = fill.opacity;
+        return result;
+    }
+
+    static effectsRecord(layer) {
+        const source = layer.effects && layerSource.valid(layer.canvas, layer.pixelSource);
+        const { dropShadow, ...effects } = this.scaledEffects(layer.effects || {}, this.pictureScale(layer, source));
+        if (dropShadow) effects.shadow = dropShadow;
+        if (layer.fillOpacity < 1) effects.fill = { enabled: true, opacity: Math.max(0, layer.fillOpacity) };
+        return Object.keys(effects).length ? effects : null;
     }
 
     static resolveTransform(t, fallbackWidth, fallbackHeight) {
@@ -200,7 +325,7 @@ class ProjectStore {
                 shape: record.shape || null,
                 shapeType: record.shape ? record.shape.kind : null,
                 shapeCornerRadius: record.shape ? (record.shape.cornerRadius || 0) : 0,
-                effects: record.effects || null,
+                ...this.effectsFrom(record.effects),
                 isFilterLayer: !!record.filterLayerSettings,
                 filterLayerSettings: record.filterLayerSettings || null,
                 gif: null,
@@ -210,17 +335,7 @@ class ProjectStore {
 
             // Reconstruct text style
             if (record.text) {
-                layer.liveText = {
-                    content: record.text.content || 'Text',
-                    font: record.text.fontName || 'Segoe UI',
-                    fontSize: record.text.fontSize || 48,
-                    alignment: record.text.alignment || 'left',
-                    tracking: record.text.tracking || 0,
-                    leading: record.text.leading || 0,
-                    boxSize: record.text.boxSize || null,
-                    colorRuns: record.text.colorRuns || null,
-                    fontRuns: record.text.fontRuns || null
-                };
+                layer.liveText = this.textFrom(record.text);
             }
 
             // Reconstruct layer canvas from PNG asset
@@ -229,11 +344,7 @@ class ProjectStore {
                 if (imgFile) {
                     const imgBase64 = await imgFile.async("base64");
                     const img = await this.loadImage(`data:image/png;base64,${imgBase64}`);
-                    const canvas = this.createCanvas(layer.width, layer.height);
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, layer.width, layer.height);
-                    layer.canvas = canvas;
-                    layer.ctx = ctx;
+                    this.placeImage(layer, img, record.gif ? null : imgBase64);
                 }
             } else if (!layer.isGroup) {
                 // Blank layer
@@ -248,11 +359,7 @@ class ProjectStore {
                 if (maskFile) {
                     const maskBase64 = await maskFile.async("base64");
                     const maskImg = await this.loadImage(`data:image/png;base64,${maskBase64}`);
-                    const maskCanvas = this.createCanvas(layer.width, layer.height);
-                    const maskCtx = maskCanvas.getContext('2d');
-                    maskCtx.drawImage(maskImg, 0, 0, layer.width, layer.height);
-                    layer.maskCanvas = maskCanvas;
-                    layer.maskCtx = maskCtx;
+                    this.placeMask(layer, maskImg, maskBase64);
                 }
             }
 
@@ -267,9 +374,10 @@ class ProjectStore {
      * Builds `{ manifest, assets }` (base64 PNGs) for native Rust `compositor-format` saving.
      * Writes canonical macOS Swift keys (`documentID`, `width`, `height`, `activeLayerID`,
      * `id`, `isVisible`, `transform.origin`, `transform.size`, `transform.sampling`)
-     * alongside legacy Windows aliases so Mac <-> Windows interchange works seamlessly.
+     * and only those: the native reader takes the old Windows names (`uuid`, `visible`...) as
+     * aliases of the same fields and refuses a manifest that carries both.
      */
-    static buildCompPayload(project) {
+    static buildCompPayload(project, { encoded = null } = {}) {
         const docId = project.uuid || project.documentID || this.generateUUID();
         const activeId = project.activeLayerId || null;
         let version = 9;
@@ -282,13 +390,11 @@ class ProjectStore {
             version,
             colorSpace: project.colorSpace || "sRGB",
             documentID: docId,
-            uuid: docId,
             width: project.width,
             height: project.height,
             dimensions: { width: project.width, height: project.height },
             resolution: project.resolution || 72,
             activeLayerID: activeId,
-            activeLayerUUID: activeId,
             layers: []
         };
         if (project.guides) {
@@ -316,10 +422,8 @@ class ProjectStore {
             const record = {
                 ...(layer._extra || {}),
                 id: layer.id,
-                uuid: layer.id,
                 name: layer.name,
                 isVisible: isVis,
-                visible: isVis,
                 opacity: layer.opacity !== undefined ? layer.opacity : 1.0,
                 blendMode: layer.blendMode || "Normal",
                 transform: {
@@ -344,11 +448,13 @@ class ProjectStore {
             }
             if (layer.liveText || layer.text) {
                 const textObj = layer.liveText || layer.text;
+                const alignment = String(textObj.alignment || textObj.align || 'left').toLowerCase();
                 record.text = {
                     content: textObj.content || textObj.text || 'Text',
                     fontName: textObj.font || textObj.fontName || 'Segoe UI',
-                    fontSize: textObj.fontSize || 48,
-                    alignment: textObj.alignment || 'left',
+                    fontSize: textObj.fontSize || textObj.size || 48,
+                    ...this.colorFractions(textObj),
+                    alignment: alignment[0].toUpperCase() + alignment.slice(1),
                     tracking: textObj.tracking || 0,
                     leading: textObj.leading || 0,
                     boxSize: textObj.boxSize || null
@@ -356,15 +462,17 @@ class ProjectStore {
                 if (textObj.colorRuns) record.text.colorRuns = textObj.colorRuns;
                 if (textObj.fontRuns) record.text.fontRuns = textObj.fontRuns;
             }
-            if (layer.effects && Object.keys(layer.effects).length > 0) record.effects = layer.effects;
+            const effects = this.effectsRecord(layer);
+            if (effects) record.effects = effects;
             if (!layer.isGroup && layer.canvas) {
                 const imageFilename = `${layer.id}.png`;
-                assets[imageFilename] = layer.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+                assets[imageFilename] = encoded?.get(layer.canvas) ?? layerSource.png(layer.canvas, layer.pixelSource);
                 record.imageFile = imageFilename;
             }
             if (layer.maskCanvas && layer.hasMask) {
                 const maskFilename = `${layer.id}.mask.png`;
-                assets[maskFilename] = layer.maskCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+                assets[maskFilename] = encoded?.get(layer.maskCanvas) ??
+                    layerSource.png(layer.maskCanvas, layer.maskPixelSource, true, (w, h) => this.createCanvas(w, h));
                 record.maskFile = maskFilename;
                 record.maskEnabled = layer.maskEnabled !== false;
                 if (layer.maskLinked === false || layer.maskPlacement) {
@@ -384,6 +492,16 @@ class ProjectStore {
                 if (layer.gif.sourceBytesBase64) {
                     assets[sourceFile] = layer.gif.sourceBytesBase64;
                 }
+                if (layer.canvas && frames[activeFrame]) layerSource.keepFrame(layer);
+                // The Mac wants the layer's picture and all frames in one size: the original one
+                // if every frame still has it
+                const [first] = frames;
+                const frameSize = first?.source && frames.every(f => f.source &&
+                    f.source.width === first.source.width && f.source.height === first.source.height)
+                    ? first.source : null;
+                if (!frameSize && layer.pixelSource) {
+                    assets[record.imageFile] = layerSource.png(layer.canvas, null);
+                }
                 const frameFiles = [];
                 const framePixels = [];
                 const frameDelays = [];
@@ -394,29 +512,12 @@ class ProjectStore {
                 for (let i = 0; i < frames.length; i++) {
                     const frame = frames[i];
                     const key = `${layer.id}.${i}.rgba`;
-                    const bytes = i === activeFrame && layer.ctx
-                        ? layer.ctx.getImageData(0, 0, layer.width, layer.height).data : frame.rgba;
-                    if (bytes && bytes.length !== layer.width * layer.height * 4) {
-                        throw new Error('GIF frame dimensions changed');
-                    }
-                    if (bytes) {
-                        let binary = '';
-                        for (let j = 0; j < bytes.length; j += 32768) {
-                            binary += String.fromCharCode(...bytes.subarray(j, j + 32768));
-                        }
-                        assets[key] = btoa(binary);
-                        frameFiles.push(key);
-                        const pngKey = `${layer.id}.frame-${i}.png`;
-                        const frameCanvas = this.createCanvas(layer.width, layer.height);
-                        const fctx = frameCanvas.getContext('2d');
-                        if (fctx.createImageData && fctx.putImageData) {
-                            const imgData = fctx.createImageData(layer.width, layer.height);
-                            imgData.data.set(bytes);
-                            fctx.putImageData(imgData, 0, 0);
-                        }
-                        assets[pngKey] = frameCanvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
-                        framePixels.push({ index: i, imageFile: pngKey });
-                    }
+                    const pngKey = `${layer.id}.frame-${i}.png`;
+                    const { rgba, png } = this.encodeFrame(layer, frame, frameSize);
+                    assets[key] = rgba;
+                    frameFiles.push(key);
+                    assets[pngKey] = png;
+                    framePixels.push({ index: i, imageFile: pngKey });
                     const delaySec = Math.max(0.02, Math.min(655.35, (Number(frame.delayMs) || 100) / 1000));
                     frameDelays.push({ index: i, duration: delaySec });
                 }
@@ -509,29 +610,15 @@ class ProjectStore {
                 shape: record.shape || null,
                 shapeType: record.shape ? record.shape.kind : null,
                 shapeCornerRadius: record.shape ? (record.shape.cornerRadius || 0) : 0,
-                effects: record.effects || null,
+                ...this.effectsFrom(record.effects),
                 _extra: layerExtra
             };
             if (record.text) {
-                layer.liveText = {
-                    content: record.text.content || 'Text',
-                    font: record.text.fontName || 'Segoe UI',
-                    fontSize: record.text.fontSize || 48,
-                    alignment: record.text.alignment || 'left',
-                    tracking: record.text.tracking || 0,
-                    leading: record.text.leading || 0,
-                    boxSize: record.text.boxSize || null,
-                    colorRuns: record.text.colorRuns || null,
-                    fontRuns: record.text.fontRuns || null
-                };
+                layer.liveText = this.textFrom(record.text);
             }
             if (record.imageFile && assets[record.imageFile]) {
                 const img = await this.loadImage(`data:image/png;base64,${assets[record.imageFile]}`);
-                const canvas = this.createCanvas(layer.width, layer.height);
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, layer.width, layer.height);
-                layer.canvas = canvas;
-                layer.ctx = ctx;
+                this.placeImage(layer, img, record.gif ? null : assets[record.imageFile]);
             } else if (!layer.isGroup) {
                 const canvas = this.createCanvas(layer.width, layer.height);
                 layer.canvas = canvas;
@@ -539,11 +626,7 @@ class ProjectStore {
             }
             if (record.maskFile && assets[record.maskFile]) {
                 const maskImg = await this.loadImage(`data:image/png;base64,${assets[record.maskFile]}`);
-                const maskCanvas = this.createCanvas(layer.width, layer.height);
-                const maskCtx = maskCanvas.getContext('2d');
-                maskCtx.drawImage(maskImg, 0, 0, layer.width, layer.height);
-                layer.maskCanvas = maskCanvas;
-                layer.maskCtx = maskCtx;
+                this.placeMask(layer, maskImg, assets[record.maskFile]);
             }
             await this.restoreMedia(layer, record, readFrame);
             project.layers.push(layer);
@@ -578,7 +661,13 @@ class ProjectStore {
                     const rgba = new Uint8ClampedArray(raw.length);
                     for (let i = 0; i < raw.length; i++) rgba[i] = raw.charCodeAt(i);
                     const delayMs = Number(gif.delaysMs?.[idx]) || delayMap.get(idx) || uniformDelayMs;
-                    frames.push({ rgba, delayMs });
+                    // The same frame before the layer was scaled
+                    const picture = gif.framePixels?.find(f => f.index === idx)?.imageFile;
+                    const pictureData = picture && await readFrame(picture);
+                    const size = pictureData && this.pngSize(pictureData);
+                    const image = size && (size.width !== layer.width || size.height !== layer.height)
+                        ? await this.loadImage(`data:image/png;base64,${pictureData}`) : null;
+                    frames.push({ rgba, delayMs, source: image ? this.frameSource(layer, image) : null });
                 }
             } else if (Array.isArray(gif.framePixels) && gif.framePixels.length > 0) {
                 // macOS ProjectGIFRecord format: framePixels [{ index, imageFile }] + optional frameOrder/timing
@@ -598,7 +687,10 @@ class ProjectStore {
                             const c = this.createCanvas(layer.width, layer.height);
                             const cctx = c.getContext('2d');
                             cctx.drawImage(img, 0, 0, layer.width, layer.height);
-                            frames.push({ rgba: cctx.getImageData(0, 0, layer.width, layer.height).data, delayMs });
+                            frames.push({
+                                rgba: cctx.getImageData(0, 0, layer.width, layer.height).data, delayMs,
+                                source: this.frameSource(layer, img)
+                            });
                             continue;
                         }
                     }
@@ -623,8 +715,26 @@ class ProjectStore {
                     frames,
                     activeFrame: Math.min(frames.length - 1, Math.max(0, rawActive))
                 };
+                const active = frames[layer.gif.activeFrame];
+                if (layer.canvas && active.source) layer.pixelSource = layerSource.putFrame(layer.canvas, active);
             }
         }
+    }
+
+    // A frame's picture, kept when it has more detail than the layer shows
+    static frameSource(layer, image) {
+        const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+        if (!width || !height || (width === layer.width && height === layer.height)) return null;
+        return { image, width, height, png: null, keepExact: false, fingerprint: null };
+    }
+
+    // Read from the header, without decoding the picture
+    static pngSize(base64) {
+        let header;
+        try { header = atob(base64.slice(0, 32)); } catch (_) { return null; }
+        if (header.length < 24 || header.slice(1, 4) !== 'PNG') return null;
+        const number = at => [0, 1, 2, 3].reduce((n, i) => n * 256 + header.charCodeAt(at + i), 0);
+        return { width: number(16), height: number(20) };
     }
 
     static loadImage(src) {

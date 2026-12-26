@@ -115,7 +115,9 @@
 
     function restoreOriginal() {
         if (!session) return;
-        session.layer.ctx.putImageData(session.original, 0, 0);
+        const { layer, original, source } = session;
+        layer.ctx.putImageData(original, 0, 0);
+        layer.pixelSource = LayerSource.restored(layer.canvas, source);
     }
 
     function preview() {
@@ -141,7 +143,11 @@
             settings = new CurvesSettings();
             selected = null;
             dragging = null;
-            session = { layer, original: layer.ctx.getImageData(0, 0, layer.width, layer.height) };
+            session = {
+                layer,
+                original: layer.ctx.getImageData(0, 0, layer.width, layer.height),
+                source: LayerSource.valid(layer.canvas, layer.pixelSource)
+            };
             el('curvesChannel').value = '0';
             el('curvesPreview').checked = true;
             draw();

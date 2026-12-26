@@ -59,7 +59,7 @@
                         };
                     } else if (name === 'dropShadow') {
                         complex.dropShadow = {
-                            angle: Number(cfg.angle) || 90,
+                            angle: Number.isFinite(cfg.angle) ? cfg.angle : 90,
                             distance: Number(cfg.distance) || 0,
                             blur: Number(cfg.blur) || 0,
                             red: cfg.red !== undefined ? Number(cfg.red) : 0.0,
@@ -70,7 +70,7 @@
                         };
                     } else if (name === 'innerShadow') {
                         complex.innerShadow = {
-                            angle: Number(cfg.angle) || 90,
+                            angle: Number.isFinite(cfg.angle) ? cfg.angle : 90,
                             distance: Number(cfg.distance) || 0,
                             blur: Number(cfg.blur) || 0,
                             red: cfg.red !== undefined ? Number(cfg.red) : 0.0,

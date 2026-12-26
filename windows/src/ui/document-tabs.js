@@ -40,6 +40,24 @@
 
     function active() { return tabs.find(t => t.id === activeId) || null; }
 
+    // Layer panel changes that don't make a history step still count as unsaved work
+    function panelState(state) {
+        return JSON.stringify((state.layers || []).map(l => [l.id, l.name, l.visible, l.opacity, l.blendMode]));
+    }
+
+    function stateOf(tab) { return tab.id === activeId ? engine : tab.state; }
+
+    function revisionOf(state) {
+        return { step: state.history?.[state.historyIndex], panel: panelState(state) };
+    }
+
+    function isDirty(tab) {
+        const state = stateOf(tab);
+        if (!state) return false;
+        const now = revisionOf(state);
+        return !tab.saved || now.step !== tab.saved.step || now.panel !== tab.saved.panel;
+    }
+
     function build() {
         if (bar) return;
         bar = document.createElement('div');
@@ -70,21 +88,58 @@
 
     const DocumentTabs = {
         get tabs() { return tabs.map(t => ({ id: t.id, title: t.title, filePath: t.filePath })); },
-        get active() { const t = active(); return t ? { id: t.id, title: t.title, filePath: t.filePath } : null; },
+        get active() {
+            const t = active();
+            return t ? { id: t.id, title: t.title, filePath: t.filePath, writtenHere: !!t.writtenHere } : null;
+        },
+
+        // Documents with unsaved work, the one on screen first
+        dirtyTabs() {
+            return tabs.filter(isDirty)
+                .sort((a, b) => (b.id === activeId) - (a.id === activeId))
+                .map(t => ({ id: t.id, title: t.title }));
+        },
+
+        // The same for autosave, with what each document holds now
+        unsaved() {
+            return tabs.filter(isDirty).map(t => ({
+                id: t.id, title: t.title, filePath: t.filePath, writtenHere: !!t.writtenHere,
+                state: stateOf(t), revision: revisionOf(stateOf(t))
+            }));
+        },
+
+        // Whether the document is still open and as it was when `unsaved` returned it
+        holds({ id, revision }) {
+            const tab = tabs.find(t => t.id === id);
+            if (!tab || !stateOf(tab)) return false;
+            const now = revisionOf(stateOf(tab));
+            return now.step === revision.step && now.panel === revision.panel;
+        },
+
+        // Called when a document was saved or closed
+        onSettled: null,
+
+        // What a save about to start will contain; hand it to setFile when it succeeded
+        revision() { return { tabId: activeId, ...revisionOf(engine) }; },
+
+        // The document as it stands holds nothing worth asking about (a blank canvas)
+        markClean() { const t = active(); if (t) t.saved = revisionOf(engine); },
 
         // Adopts the document already in the engine as the first tab.
         init() {
             build();
             tabs = [{ id: nextId++, title: `Untitled-${untitled++}`, filePath: null, state: null }];
             activeId = tabs[0].id;
+            DocumentTabs.markClean();
             DocumentTabs.render();
         },
 
-        // Opens a new tab and runs `setup` to fill the engine with its document.
-        open(title, filePath, setup) {
+        // Opens a new tab and runs `setup` to fill the engine with its document. `unsaved`: it holds
+        // work its file doesn't have. `saved`: it holds nothing new, though it has no file to save to.
+        open(title, filePath, setup, { unsaved = false, saved = !!filePath && !unsaved, writtenHere = false } = {}) {
             const current = active();
             if (current) current.state = capture();
-            const tab = { id: nextId++, title: title || `Untitled-${untitled++}`, filePath: filePath || null, state: null };
+            const tab = { id: nextId++, title: title || `Untitled-${untitled++}`, filePath: filePath || null, writtenHere, state: null };
             tabs.push(tab);
             activeId = tab.id;
             engine.nativeRaster = null;
@@ -99,7 +154,7 @@
             engine.selectionPath = null;
             engine.guides = { horizontal: [], vertical: [] };
             setup();
-            if (filePath) tab.saved = engine.history[engine.historyIndex];
+            if (saved) tab.saved = revisionOf(engine);
             DocumentTabs.render();
             DocumentTabs.watchActive();
             return tab.id;
@@ -121,8 +176,8 @@
             const index = tabs.findIndex(t => t.id === id);
             if (index === -1) return;
             const tab = tabs[index];
-            const state = id === activeId ? engine : tab.state;
-            if (state && state.history?.[state.historyIndex] !== tab.saved &&
+            const state = stateOf(tab);
+            if (isDirty(tab) &&
                 typeof window.confirm === 'function' &&
                 !window.confirm('Close ' + tab.title + '? Unsaved changes will be lost.')) return;
             state?.opQueue?.close();
@@ -142,6 +197,7 @@
                 engine.selection = null;
                 engine.selectionPath = null;
                 engine.newCanvas(1200, 800, '#ffffff');
+                DocumentTabs.markClean();
                 engine.fitToScreen();
             } else {
                 const wasActive = id === activeId;
@@ -154,16 +210,19 @@
             }
             DocumentTabs.render();
             DocumentTabs.watchActive();
+            DocumentTabs.onSettled?.();
         },
 
-        setFile(filePath, title) {
-            const tab = active();
+        setFile(filePath, title, revision = DocumentTabs.revision()) {
+            const tab = tabs.find(t => t.id === revision.tabId);
             if (!tab) return;
-            tab.saved = engine.history[engine.historyIndex];
+            tab.saved = revision;
             tab.filePath = filePath;
+            tab.writtenHere = true;
             if (title) tab.title = title;
             DocumentTabs.render();
             DocumentTabs.watchActive();
+            DocumentTabs.onSettled?.();
         },
 
         watchActive() {

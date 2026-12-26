@@ -205,8 +205,8 @@ pub fn apply_progressive_blur(
         return;
     }
 
-    let r0 = from_radius.clamp(0.0, 150.0);
-    let r1 = to_radius.clamp(0.0, 150.0);
+    let r0 = from_radius.clamp(0.0, 8192.0);
+    let r1 = to_radius.clamp(0.0, 8192.0);
     let max_r = r0.max(r1);
     if max_r < 0.05 {
         return;
@@ -296,7 +296,13 @@ pub fn apply_tonal_contrast(
     }
 
     let mut blurred = pixels.to_vec();
-    apply_gaussian_blur(&mut blurred, width, height, radius.clamp(0.5, 64.0), false);
+    apply_gaussian_blur(
+        &mut blurred,
+        width,
+        height,
+        radius.clamp(0.5, 8192.0),
+        false,
+    );
 
     let amt = amount.clamp(-2.0, 2.0);
     let sw = shadows.clamp(0.0, 2.0);
@@ -463,7 +469,7 @@ pub fn apply_retro_print(
         return;
     }
 
-    let period = dot_size.clamp(2.0, 32.0);
+    let period = dot_size.clamp(2.0, 8192.0);
     let wear = ink_wear.clamp(0.0, 1.0);
     let grain_amt = grain.clamp(0.0, 1.0);
     let glow_amt = glow.clamp(0.0, 1.0);
@@ -555,6 +561,23 @@ pub fn apply_rim_light(
     intensity: f32,
     color: [u8; 3],
 ) {
+    apply_rim_light_scaled(
+        pixels, width, height, angle_deg, width_px, intensity, color, 1.0,
+    );
+}
+
+/// Rim Light on pixels `scale` times finer than the ones it is seen at; `width_px` is in the finer ones.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_rim_light_scaled(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    angle_deg: f32,
+    width_px: f32,
+    intensity: f32,
+    color: [u8; 3],
+    scale: f32,
+) {
     let w = width as usize;
     let h = height as usize;
     if w == 0 || h == 0 || pixels.len() < w * h * 4 || intensity <= 0.0 {
@@ -563,7 +586,9 @@ pub fn apply_rim_light(
     let rad = angle_deg.to_radians();
     let dir_x = rad.cos();
     let dir_y = rad.sin();
-    let reach = width_px.clamp(1.0, 64.0);
+    let scale = scale.clamp(1.0, 128.0);
+    let reach = width_px.clamp(scale, 64.0 * scale);
+    let offset = reach.min(8.0 * scale);
     let strength = (intensity / 100.0).clamp(0.0, 2.0);
     let src = pixels.to_vec();
 
@@ -580,8 +605,8 @@ pub fn apply_rim_light(
                 if a <= 0.01 {
                     continue;
                 }
-                let sx = x as f32 + dir_x * reach.min(8.0);
-                let sy = fy + dir_y * reach.min(8.0);
+                let sx = x as f32 + dir_x * offset;
+                let sy = fy + dir_y * offset;
                 let sample_a = if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
                     0.0
                 } else {
@@ -609,12 +634,12 @@ pub fn apply_rim_light(
             }
         });
 
-    if reach > 1.5 {
+    if reach > 1.5 * scale {
         apply_gaussian_blur(
             &mut edge_rgba,
             width,
             height,
-            (reach * 0.35).clamp(1.0, 16.0),
+            (reach * 0.35).clamp(scale, 16.0 * scale),
             false,
         );
     }

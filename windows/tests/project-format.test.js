@@ -81,11 +81,11 @@ describe('Compositor Project (.comp) Format Specification', () => {
         // Validate v9 schema keys
         assert.equal(manifest.format, 'com.compositor.project');
         assert.equal(manifest.version, 9);
-        assert.equal(manifest.uuid, mockProject.uuid);
+        assert.equal(manifest.documentID, mockProject.uuid);
         assert.equal(manifest.dimensions.width, 1920);
         assert.equal(manifest.dimensions.height, 1080);
         assert.equal(manifest.resolution, 300);
-        assert.equal(manifest.activeLayerUUID, 'layer-top-id');
+        assert.equal(manifest.activeLayerID, 'layer-top-id');
         assert.equal(manifest.layers.length, 2);
 
         // Validate guides
@@ -96,7 +96,7 @@ describe('Compositor Project (.comp) Format Specification', () => {
 
         // Validate layer 0
         const l0 = manifest.layers[0];
-        assert.equal(l0.uuid, 'layer-bg-id');
+        assert.equal(l0.id, 'layer-bg-id');
         assert.equal(l0.name, 'Background');
         assert.equal(l0.opacity, 1.0);
         assert.equal(l0.blendMode, 'Normal');
@@ -109,7 +109,7 @@ describe('Compositor Project (.comp) Format Specification', () => {
 
         // Validate layer 1
         const l1 = manifest.layers[1];
-        assert.equal(l1.uuid, 'layer-top-id');
+        assert.equal(l1.id, 'layer-top-id');
         assert.equal(l1.name, 'Shadow Layer');
         assert.equal(l1.opacity, 0.85);
         assert.equal(l1.blendMode, 'Multiply');

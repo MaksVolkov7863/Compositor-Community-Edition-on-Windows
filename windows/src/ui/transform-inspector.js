@@ -58,19 +58,7 @@
         }
 
         if (targetW !== null && targetH !== null && (targetW !== curW || targetH !== curH)) {
-            if (layer.canvas && layer.ctx && typeof document !== 'undefined') {
-                const tmp = document.createElement('canvas');
-                tmp.width = targetW;
-                tmp.height = targetH;
-                const tctx = tmp.getContext('2d');
-                tctx.imageSmoothingEnabled = true;
-                tctx.imageSmoothingQuality = 'high';
-                tctx.drawImage(layer.canvas, 0, 0, targetW, targetH);
-                layer.canvas.width = targetW;
-                layer.canvas.height = targetH;
-                layer.ctx.clearRect(0, 0, targetW, targetH);
-                layer.ctx.drawImage(tmp, 0, 0);
-            }
+            if (typeof engine.resampleLayer === 'function') engine.resampleLayer(layer, targetW, targetH);
             layer.width = targetW;
             layer.height = targetH;
             if (layer.tiles) layer.tiles = null;

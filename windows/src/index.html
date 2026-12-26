@@ -20,6 +20,7 @@
                     <div class="dropdown-menu">
                         <div class="dropdown-item" onclick="triggerAction('new-canvas')">New Canvas…<span class="shortcut">Ctrl+N</span></div>
                         <div class="dropdown-item" onclick="triggerAction('open-file')">Open…<span class="shortcut">Ctrl+O</span></div>
+                        <div class="dropdown-item" onclick="triggerAction('open-mac-folder')">Open Mac Project Folder…</div>
                         <div class="dropdown-item dropdown-submenu">Open Recent<span class="shortcut">▸</span>
                             <div class="submenu-panel" id="recentProjectsMenu"></div>
                         </div>
@@ -37,6 +38,7 @@
                         <div class="dropdown-item" onclick="triggerAction('export-tiff')">Export TIFF…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-pdf-cmyk')">Export PDF (CMYK)…</div>
                         <div class="dropdown-item" onclick="triggerAction('export-psd')">Export PSD (Multi-Layer)…</div>
+                        <div class="dropdown-item" onclick="triggerAction('export-mac')">Export for Mac…</div>
                         <div class="dropdown-divider"></div>
                         <div class="dropdown-item" onclick="triggerAction('close-tab')">Close Tab<span class="shortcut">Ctrl+W</span></div>
                     </div>
@@ -412,6 +414,33 @@
     <!-- Modal Sheets / Dialogs -->
 
     <!-- New Canvas Dialog -->
+    <div class="modal-overlay" id="modalUnsaved" role="alertdialog" aria-labelledby="unsavedMessage">
+        <div class="modal-dialog">
+            <div class="modal-header"><span>Unsaved Changes</span></div>
+            <div class="modal-content"><p id="unsavedMessage"></p></div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="unsavedDiscard">Don't Save</button>
+                <button class="btn btn-secondary" id="unsavedCancel">Cancel</button>
+                <button class="btn btn-primary" id="unsavedSave">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="modalRecovery" role="alertdialog" aria-labelledby="recoveryMessage">
+        <div class="modal-dialog">
+            <div class="modal-header"><span>Recover Unsaved Work</span></div>
+            <div class="modal-content">
+                <p id="recoveryMessage">Compositor didn't close properly last time. These documents had unsaved changes:</p>
+                <ul id="recoveryList" style="padding-left:18px"></ul>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="recoveryDiscard">Delete</button>
+                <button class="btn btn-secondary" id="recoveryLater">Ask Later</button>
+                <button class="btn btn-primary" id="recoveryRestore">Restore</button>
+            </div>
+        </div>
+    </div>
+
     <div class="modal-overlay" id="modalNewCanvas">
         <div class="modal-dialog">
             <div class="modal-header">
@@ -1769,6 +1798,7 @@
     <script src="engine/units.js"></script>
     <script src="engine/selection-mask.js"></script>
     <script src="engine/operation-queue.js"></script>
+    <script src="engine/layer-source.js"></script>
     <script src="layout-grid.js"></script>
     <script src="curves.js"></script>
     <script src="native-raster.js"></script>
@@ -1787,6 +1817,8 @@
     <script src="ui/command-registry.js"></script>
     <script src="ui/command-palette-ui.js"></script>
     <script src="ui/document-tabs.js"></script>
+    <script src="ui/close-guard.js"></script>
+    <script src="ui/autosave.js"></script>
     <script src="ui/font-menu-faces.js"></script>
     <script src="ui/cmyk-proofing.js"></script>
     <script src="ui/raw-develop-modal.js"></script>
@@ -1951,11 +1983,33 @@
         viewport.addEventListener('mouseenter', () => { cursorManager.mouseEnterCanvas(); applyToolCursor(); });
         viewport.addEventListener('mouseleave', () => { cursorManager.mouseLeaveCanvas(); applyToolCursor(); });
 
+        async function applyCrop() {
+            if (!engine.cropBox) {
+                engine.notifyStatus('Drag on the canvas to choose what stays.');
+                return;
+            }
+            // Edits still being computed belong to the uncropped picture
+            await engine.flushPendingOperations();
+            const box = engine.cropBox;
+            if (!box) return;
+            if (engine.crop(box.x, box.y, box.width, box.height)) {
+                engine.fitToScreen();
+                updateCanvasTransform();
+                engine.notifyStatus(`Cropped to ${engine.width} × ${engine.height}.`);
+            }
+        }
+
+        function cancelCrop() {
+            engine.cropBox = null;
+            engine.renderOverlay();
+        }
+
         function setTool(toolName) {
             cursorManager.setTool(toolName);
             applyToolCursor();
             engine.maskMoveTarget = null;
             engine.currentTool = toolName;
+            if (toolName !== 'crop') engine.cropBox = null;
             if (toolName === 'perspective-crop' && typeof PerspectiveCropTool !== 'undefined') {
                 engine.perspectiveCropQuad = PerspectiveCropTool.createQuad(engine.width, engine.height, 0.1);
                 engine._perspectiveCropCorner = -1;
@@ -2042,6 +2096,14 @@
                         <input type="range" class="option-slider" min="1" max="100" value="${s.opacity}" oninput="engine.toolSettings.${engine.currentTool === 'eraser' ? 'eraser' : 'brush'}.opacity=parseInt(this.value); this.nextElementSibling.value=this.value+'%'">
                         <input type="text" class="option-input" value="${s.opacity}%" style="width:46px" readonly>
                     </div>
+                `;
+            } else if (engine.currentTool === 'crop') {
+                bar.innerHTML += `
+                    <div class="option-group">
+                        <button class="btn btn-primary" onclick="applyCrop()">Apply (Enter)</button>
+                        <button class="btn btn-secondary" onclick="cancelCrop()">Cancel (Esc)</button>
+                    </div>
+                    <span class="option-label">Drag on the canvas to choose what stays</span>
                 `;
             } else if (engine.currentTool === 'pen') {
                 const s = engine.toolSettings.pen;
@@ -2197,6 +2259,8 @@
                     e.stopPropagation();
                     layer.visible = !layer.visible;
                     visBtn.innerHTML = layer.visible ? '👁' : ' ';
+                    // The picture on screen is drawn from the current history step
+                    engine.recordHistory(layer.visible ? 'Show Layer' : 'Hide Layer');
                     engine.render();
                 };
 
@@ -2376,6 +2440,7 @@
                 engine.newCanvas(w, h, bg);
                 engine.fitToScreen();
             });
+            DocumentTabs.markClean();
         }
 
         async function handleCheckForUpdates() {
@@ -2895,13 +2960,17 @@
                     const dx = p.x - lastX, dy = p.y - lastY;
                     lastX = p.x; lastY = p.y;
                     engine.applyLiquifyDab(p.x, p.y, dx, dy, {
+                        stroke: true,
                         mode: document.getElementById('liquifyModeSelect').value || 'push',
                         radius: parseFloat(document.getElementById('liquifyRadiusVal').value) || 40,
                         strength: (parseFloat(document.getElementById('liquifyStrengthVal').value) || 50) / 100
                     });
                     setTimeout(drawLiquifyPreview, 25);
                 });
-                window.addEventListener('pointerup', () => { dragging = false; });
+                window.addEventListener('pointerup', () => {
+                    if (dragging) engine.endLiquifyStroke();
+                    dragging = false;
+                });
             }
         }
 
@@ -3726,6 +3795,7 @@
             switch (action) {
                 case 'new-canvas': openModal('modalNewCanvas'); break;
                 case 'open-file': handleOpenFile(); break;
+                case 'open-mac-folder': handleOpenMacFolder(); break;
                 case 'import-image': handleImportImage(); break;
                 case 'import-movie': handleImportMovie(); break;
                 case 'save-project': handleSaveProject(); break;
@@ -3738,6 +3808,7 @@
                 case 'export-tiff': handleExportTIFF(); break;
                 case 'export-pdf-cmyk': handleExportCMYK('pdf'); break;
                 case 'export-psd': handleExportPSD(); break;
+                case 'export-mac': handleExportMac(); break;
                 case 'toggle-cmyk-proof': handleToggleCmykProof(); break;
                 case 'toggle-gamut-warning': handleToggleGamutWarning(); break;
                 case 'cmyk-proof-profile': handleChooseCmykProfile(); break;
@@ -3970,20 +4041,23 @@
             engine.notifyUI();
         }
 
-        async function openPath(filePath) {
+        async function openPath(filePath, { inMacFolder = false } = {}) {
             try {
-                if (extensionOf(filePath) === 'comp') {
-                    let project;
+                if (inMacFolder || ['comp', 'zip', 'json'].includes(extensionOf(filePath))) {
+                    let project, macFolder = null;
                     if (window.compositorRust && window.compositorRust.loadComp) {
                         const res = await window.compositorRust.loadComp(filePath);
                         if (!res.success) throw new Error(res.error);
+                        macFolder = res.mac_folder;
                         project = await ProjectStore.reconstructFromManifest(res.manifest, res.assets);
                     } else {
                         const readRes = await window.electronAPI.readFile(filePath);
                         if (!readRes.success) throw new Error(readRes.error);
                         project = await ProjectStore.deserializeProject(readRes.data, window.JSZip);
                     }
-                    DocumentTabs.open(baseName(filePath), filePath, () => loadProjectIntoEngine(project));
+                    // A Mac's folder is only read: the first Save asks for a file of its own
+                    DocumentTabs.open(macFolder ? `${macFolder.replace(/\.[^.]+$/, '')} (from Mac)` : baseName(filePath), macFolder ? null : filePath,
+                        () => loadProjectIntoEngine(project), { saved: true });
                 } else if ((extensionOf(filePath) === 'psd' || extensionOf(filePath) === 'psb') &&
                            window.compositorRust && window.compositorRust.decodePsdLayers) {
                     const psd = await window.compositorRust.decodePsdLayers(filePath);
@@ -4205,6 +4279,14 @@
             scheduleRawDevPreview();
         }
 
+        // Projects on a Mac are folders, which the Open window can't choose
+        async function handleOpenMacFolder() {
+            const res = await window.electronAPI.openFileDialog({
+                title: 'Open Mac Project Folder (Name.comp)', directory: true
+            });
+            if (!res.canceled && res.filePaths.length > 0) await openPath(res.filePaths[0], { inMacFolder: true });
+        }
+
         async function handleOpenFile() {
             if (window.electronAPI) {
                 const res = await window.electronAPI.openFileDialog();
@@ -4327,36 +4409,38 @@
             }
         }
 
+        // True once the project is on disk; a failure is always shown, never swallowed
         async function handleSaveProject(saveAs = false) {
+            try {
+                return await saveProject(saveAs);
+            } catch (error) {
+                const reason = `Couldn't save: ${error?.message || error}`;
+                engine.notifyStatus(reason);
+                alert(reason);
+                return false;
+            }
+        }
+
+        async function saveProject(saveAs) {
             if (typeof engine.flushPendingOperations === 'function') {
                 await engine.flushPendingOperations();
             }
             if (!engine.documentUUID) {
                 engine.documentUUID = ProjectStore.generateUUID();
             }
-            const projectSnapshot = {
-                uuid: engine.documentUUID,
-                sourceVersion: engine.sourceVersion,
-                extraMetadata: engine.extraMetadata,
-                hasUnsupportedMetadata: engine.hasUnsupportedMetadata,
-                width: engine.width,
-                height: engine.height,
-                resolution: engine.resolution,
-                activeLayerId: engine.activeLayerId,
-                guides: engine.guides,
-                layers: engine.layers
-            };
+            const revision = DocumentTabs.revision();
+            const projectSnapshot = ProjectStore.projectOf(engine);
 
             if (window.electronAPI) {
                 const tab = DocumentTabs.active;
                 let filePath = !saveAs && tab && tab.filePath && extensionOf(tab.filePath) === 'comp' ? tab.filePath : null;
-                if (filePath && ProjectStore.hasUnsupportedMetadata(projectSnapshot)) {
-                    const proceed = typeof window.confirm === 'function'
-                        ? window.confirm('This project contains extended macOS metadata or unsupported layer assets. Save as a separate copy instead of overwriting the original?')
-                        : true;
-                    if (proceed) {
-                        filePath = null;
+                // Only the file as it came from the Mac needs protecting, not a copy saved here
+                if (filePath && !tab.writtenHere && ProjectStore.hasUnsupportedMetadata(projectSnapshot)) {
+                    if (!window.confirm('This project contains extended macOS metadata or unsupported layer assets, so it will be saved as a separate copy and the original stays as it is.\n\nOK: choose where to save the copy.\nCancel: don\'t save.')) {
+                        engine.notifyStatus('Not saved.');
+                        return false;
                     }
+                    filePath = null;
                 }
                 if (!filePath) {
                     const title = tab ? tab.title.replace(/\.[^.]+$/, '') : 'Artwork';
@@ -4364,7 +4448,7 @@
                         defaultPath: title + '.comp',
                         filters: [{ name: 'Compositor Project (*.comp)', extensions: ['comp'] }]
                     });
-                    if (saveRes.canceled || !saveRes.filePath) return;
+                    if (saveRes.canceled || !saveRes.filePath) return false;
                     filePath = saveRes.filePath;
                 }
                 let writeRes;
@@ -4375,18 +4459,41 @@
                     const zipBase64 = await ProjectStore.serializeProject(projectSnapshot, window.JSZip);
                     writeRes = await window.electronAPI.writeFile(filePath, zipBase64);
                 }
-                if (writeRes.success) {
-                    DocumentTabs.setFile(filePath, baseName(filePath));
-                    engine.notifyStatus('Project saved successfully.');
-                } else {
-                    engine.notifyStatus(`Couldn't save: ${writeRes.error}`);
-                }
+                if (!writeRes.success) throw new Error(writeRes.error);
+                DocumentTabs.setFile(filePath, baseName(filePath), revision);
+                engine.notifyStatus('Project saved successfully.');
+                return true;
             } else {
                 const zipBase64 = await ProjectStore.serializeProject(projectSnapshot, window.JSZip);
                 const a = document.createElement('a');
                 a.href = 'data:application/zip;base64,' + zipBase64;
                 a.download = 'Artwork.comp';
                 a.click();
+                return true;
+            }
+        }
+
+        // A ZIP with the project folder Compositor for macOS opens
+        async function handleExportMac() {
+            try {
+                await engine.flushPendingOperations?.();
+                if (!window.compositorRust?.exportMacProject) throw new Error('it needs the native backend');
+                const project = ProjectStore.projectOf(engine);
+                const name = (DocumentTabs.active?.title || 'Artwork').replace(/\.[^.]+$/, '');
+                const target = await window.electronAPI.saveFileDialog({
+                    defaultPath: `${name} for Mac.zip`,
+                    filters: [{ name: 'Mac project in a ZIP archive (*.zip)', extensions: ['zip'] }]
+                });
+                if (target.canceled || !target.filePath) return;
+                const { manifest, assets } = ProjectStore.buildCompPayload(project);
+                const res = await window.compositorRust.exportMacProject(target.filePath, name, manifest, assets);
+                if (!res.success) throw new Error(res.error);
+                engine.notifyStatus('Exported for Mac. Double-click the ZIP there, then open the project it unpacks.');
+                if (res.warnings.length) {
+                    alert(`Exported. Some things will look or work differently on the Mac:\n\n• ${res.warnings.join('\n• ')}`);
+                }
+            } catch (error) {
+                alert(`Couldn't export for Mac: ${error?.message || error}`);
             }
         }
 
@@ -4737,6 +4844,17 @@
                 }
             });
             window.addEventListener('keydown', (e) => {
+                const typing = e.target.closest?.('input, textarea, select, button, [contenteditable]') ||
+                    document.querySelector('.modal-overlay.active');
+                if (engine.currentTool === 'crop' && engine.cropBox && !typing) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyCrop();
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelCrop();
+                    }
+                }
                 if (engine.currentTool === 'perspective-crop' && engine.perspectiveCropQuad) {
                     if (e.key === 'Enter') {
                         e.preventDefault();
@@ -4970,6 +5088,39 @@
         DocumentTabs.init();
         engine.fitToScreen();
         syncViewState();
+
+        if (window.electronAPI?.guardClose) {
+            window.electronAPI.guardClose(() => CloseGuard.mayClose({
+                tabs: DocumentTabs,
+                save: () => handleSaveProject(),
+                flush: () => engine.flushPendingOperations()
+            })).catch(error => console.error('Close guard unavailable:', error));
+            // Recovery copies of unsaved work, in the application's own folder
+            if (window.compositorRust?.recovery) {
+                let lastInput = 0;
+                for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
+                    window.addEventListener(type, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+                }
+                const autosave = window.autosave = Autosave.create({
+                    tabs: Object.assign(Object.create(DocumentTabs), {
+                        openRecovered: (title, project, filePath, writtenHere) => DocumentTabs.open(title, filePath,
+                            () => loadProjectIntoEngine(project), { unsaved: true, writtenHere })
+                    }),
+                    store: ProjectStore,
+                    backend: window.compositorRust.recovery,
+                    notify: message => engine.notifyStatus(message),
+                    idle: () => engine.isInteracting ? 0 : Date.now() - lastInput
+                });
+                DocumentTabs.onSettled = () => autosave.sweep();
+                autosave.offer()
+                    .catch(error => engine.notifyStatus(`Couldn't check for recovery copies: ${error?.message || error}`))
+                    .finally(() => autosave.start());
+            }
+            // A page reload (F5) would drop the open documents just the same
+            window.addEventListener('beforeunload', (e) => {
+                if (DocumentTabs.dirtyTabs().length) e.preventDefault();
+            });
+        }
     </script>
 </body>
 </html>

@@ -221,6 +221,40 @@ pub struct CompManifest {
     pub extra: serde_json::Map<String, Value>,
 }
 
+/// Reads a manifest, accepting files that carry a field under both its macOS name and its old
+/// Windows alias (earlier Windows builds wrote both). The macOS name wins; serde alone would
+/// refuse the pair as a duplicate field.
+fn parse_manifest(content: &str) -> Result<CompManifest, FormatError> {
+    fn drop_aliases(object: &mut Value, pairs: &[(&str, &str)]) {
+        if let Some(map) = object.as_object_mut() {
+            for (name, alias) in pairs {
+                if map.contains_key(*name) {
+                    map.remove(*alias);
+                }
+            }
+        }
+    }
+    let mut value: Value = serde_json::from_str(content)?;
+    drop_aliases(
+        &mut value,
+        &[("documentID", "uuid"), ("activeLayerID", "activeLayerUUID")],
+    );
+    if let Some(layers) = value.get_mut("layers").and_then(Value::as_array_mut) {
+        for layer in layers {
+            drop_aliases(
+                layer,
+                &[
+                    ("id", "uuid"),
+                    ("isVisible", "visible"),
+                    ("parentID", "parentId"),
+                    ("maskSourceID", "maskSourceId"),
+                ],
+            );
+        }
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
 impl CompManifest {
     pub fn canvas_dimensions(&self) -> Option<(u32, u32)> {
         if let (Some(w), Some(h)) = (self.width, self.height) {
@@ -361,6 +395,11 @@ impl CompManifest {
     }
 }
 
+/// `.DS_Store` and `._name` files a Mac leaves in folders.
+fn is_hidden(name: &str) -> bool {
+    name.rsplit('/').next().is_some_and(|n| n.starts_with('.'))
+}
+
 fn validate_asset_filename(name: &str) -> Result<(), FormatError> {
     if name.is_empty()
         || name.contains("..")
@@ -421,7 +460,14 @@ impl CompPackage {
                     format!("images/{name}")
                 };
                 zip.start_file(entry_path, options)?;
-                zip.write_all(&doc.assets[name])?;
+                // The Mac rejects a mask that isn't plain 8-bit gray
+                let gray = canonical
+                    .layers
+                    .iter()
+                    .any(|l| l.mask_file.as_deref() == Some(name.as_str()))
+                    .then(|| crate::raster::mask_to_gray_png(&doc.assets[name]).ok())
+                    .flatten();
+                zip.write_all(gray.as_deref().unwrap_or(&doc.assets[name]))?;
             }
 
             zip.finish()?;
@@ -497,11 +543,41 @@ impl CompPackage {
     }
 
     pub fn load_from_bytes(bytes: &[u8]) -> Result<CompDocument, FormatError> {
+        Self::load_from_archive(bytes, "")
+    }
+
+    /// A ZIP holding the Mac's project folder, as Finder's Compress makes it. Returns its name too.
+    pub fn load_packed_folder(bytes: &[u8]) -> Result<(CompDocument, Option<String>), FormatError> {
+        let archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+        let mut folders: Vec<String> = archive
+            .file_names()
+            .filter_map(|name| name.strip_suffix("manifest.json"))
+            // Finder adds a copy of the tree with file attributes
+            .filter(|dir| !dir.starts_with("__MACOSX/") && (dir.is_empty() || dir.ends_with('/')))
+            .map(String::from)
+            .collect();
+        folders.sort();
+        match folders.as_slice() {
+            [] => Err(FormatError::Validation(
+                "There is no Compositor project in this ZIP".into(),
+            )),
+            [folder] => {
+                let name = folder.trim_end_matches('/').rsplit('/').next();
+                let name = name.filter(|n| !n.is_empty()).map(String::from);
+                Ok((Self::load_from_archive(bytes, folder)?, name))
+            }
+            _ => Err(FormatError::Validation(
+                "There are several projects in this ZIP. Unpack it and open one of them".into(),
+            )),
+        }
+    }
+
+    fn load_from_archive(bytes: &[u8], folder: &str) -> Result<CompDocument, FormatError> {
         let cursor = Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)?;
 
         let manifest: CompManifest = {
-            let mut manifest_file = archive.by_name("manifest.json")?;
+            let mut manifest_file = archive.by_name(&format!("{folder}manifest.json"))?;
             if manifest_file.size() as usize > MAX_MANIFEST_BYTES {
                 return Err(FormatError::Validation(
                     "manifest.json exceeds 4 MiB limit".into(),
@@ -509,7 +585,7 @@ impl CompPackage {
             }
             let mut content = String::new();
             manifest_file.read_to_string(&mut content)?;
-            serde_json::from_str(&content)?
+            parse_manifest(&content)?
         };
         manifest.validate()?;
 
@@ -520,8 +596,10 @@ impl CompPackage {
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().to_string();
-            if name == "manifest.json" || name.starts_with("QuickLook/") {
+            let Some(name) = entry.name().strip_prefix(folder).map(String::from) else {
+                continue;
+            };
+            if name == "manifest.json" || name.starts_with("QuickLook/") || is_hidden(&name) {
                 continue;
             }
             let key = name.strip_prefix("images/").unwrap_or(&name).to_string();
@@ -553,6 +631,11 @@ impl CompPackage {
 
     fn load_from_directory(dir: &Path) -> Result<CompDocument, FormatError> {
         let manifest_path = dir.join("manifest.json");
+        if !manifest_path.is_file() {
+            return Err(FormatError::Validation(
+                "This folder is not a Compositor project".into(),
+            ));
+        }
         let meta = std::fs::metadata(&manifest_path)?;
         if meta.len() as usize > MAX_MANIFEST_BYTES {
             return Err(FormatError::Validation(
@@ -560,7 +643,7 @@ impl CompPackage {
             ));
         }
         let content = std::fs::read_to_string(&manifest_path)?;
-        let manifest: CompManifest = serde_json::from_str(&content)?;
+        let manifest = parse_manifest(&content)?;
         manifest.validate()?;
 
         let mut assets = HashMap::new();
@@ -574,6 +657,9 @@ impl CompPackage {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if is_hidden(&name) {
+                    continue;
+                }
                 validate_asset_filename(&name)?;
                 let len = entry.metadata()?.len();
                 if len > remaining || assets.contains_key(&name) {

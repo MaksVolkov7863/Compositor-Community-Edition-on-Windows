@@ -120,6 +120,21 @@ pub fn apply_blur_brush(
     radius: f32,
     strength: f32,
 ) {
+    apply_blur_brush_reaching(pixels, width, height, cx, cy, radius, strength, 1);
+}
+
+/// The Blur Brush averaging `reach` pixels to every side, for pixels finer than they are shown.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_blur_brush_reaching(
+    pixels: &mut [u8],
+    width: u32,
+    height: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    strength: f32,
+    reach: usize,
+) {
     let w = width as usize;
     let h = height as usize;
     let r = radius.round().max(1.0) as isize;
@@ -134,11 +149,31 @@ pub fn apply_blur_brush(
         return;
     }
 
-    let copy = pixels.to_vec();
+    // Sums of everything above and to the left, so an average costs the same at any reach
+    let reach = reach.clamp(1, 512);
+    let left = x0.saturating_sub(reach);
+    let top = y0.saturating_sub(reach);
+    let columns = (x1 + reach).min(w) - left;
+    let rows = (y1 + reach).min(h) - top;
+    let stride = columns + 1;
+    let mut sums = vec![[0u64; 4]; stride * (rows + 1)];
+    for y in 0..rows {
+        let mut line = [0u64; 4];
+        for x in 0..columns {
+            let idx = ((top + y) * w + left + x) * 4;
+            for c in 0..4 {
+                line[c] += pixels[idx + c] as u64;
+                sums[(y + 1) * stride + x + 1][c] = sums[y * stride + x + 1][c] + line[c];
+            }
+        }
+    }
+
     let r_f = r as f32;
     let r_sq = r * r;
 
     for y in (y0 + 1)..(y1 - 1) {
+        let above = (y.saturating_sub(reach).max(top) - top) * stride;
+        let below = ((y + reach + 1).min(top + rows) - top) * stride;
         for x in (x0 + 1)..(x1 - 1) {
             let dx = x as isize - lx;
             let dy = y as isize - ly;
@@ -147,18 +182,16 @@ pub fn apply_blur_brush(
                 continue;
             }
             let falloff = (1.0 - (dist_sq as f32).sqrt() / r_f) * strength;
+            let before = x.saturating_sub(reach).max(left) - left;
+            let after = (x + reach + 1).min(left + columns) - left;
+            let count = ((below - above) / stride * (after - before)) as f32;
             let idx = (y * w + x) * 4;
             for c in 0..4 {
-                let mut sum = 0u32;
-                for ky in -1isize..=1 {
-                    let ny = (y as isize + ky) as usize;
-                    for kx in -1isize..=1 {
-                        let nx = (x as isize + kx) as usize;
-                        sum += copy[(ny * w + nx) * 4 + c] as u32;
-                    }
-                }
-                let avg = sum as f32 / 9.0;
-                pixels[idx + c] = (copy[idx + c] as f32 * (1.0 - falloff) + avg * falloff)
+                let sum = sums[below + after][c] + sums[above + before][c]
+                    - sums[above + after][c]
+                    - sums[below + before][c];
+                let avg = sum as f32 / count;
+                pixels[idx + c] = (pixels[idx + c] as f32 * (1.0 - falloff) + avg * falloff)
                     .round()
                     .clamp(0.0, 255.0) as u8;
             }
