@@ -445,7 +445,12 @@ impl Timeline {
                                 ((ty + row + pad as usize) * out_w_usize + (tx + pad as usize)) * 4;
                             let line = &mut buf[start..start + tw * 4];
                             let cover = &tile[row * tw * 4..(row + 1) * tw * 4];
-                            for (px, m) in line.chunks_exact_mut(4).zip(cover.chunks_exact(4)) {
+                            for (px, m) in line
+                                .as_chunks_mut::<4>()
+                                .0
+                                .iter_mut()
+                                .zip(cover.as_chunks::<4>().0)
+                            {
                                 px[3] = ((px[3] as u32 * m[3] as u32 + 127) / 255) as u8;
                             }
                         }

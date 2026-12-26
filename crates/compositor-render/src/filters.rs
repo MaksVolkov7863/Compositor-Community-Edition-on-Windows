@@ -313,7 +313,10 @@ fn wide_gaussian_blur(
             for (sx, out) in row.iter_mut().enumerate() {
                 let (x0, x1) = (sx * w / sw, (sx + 1) * w / sw);
                 for y in y0..y1 {
-                    for px in pixels[(y * w + x0) * 4..(y * w + x1) * 4].chunks_exact(4) {
+                    for px in pixels[(y * w + x0) * 4..(y * w + x1) * 4]
+                        .as_chunks::<4>()
+                        .0
+                    {
                         for c in 0..4 {
                             out[c] += px[c] as f32;
                         }
@@ -368,7 +371,7 @@ fn wide_gaussian_blur(
         .enumerate()
         .for_each(|(y, row)| {
             let (y0, y1, ty) = place(y, h, sh);
-            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x0, x1, tx) = place(x, w, sw);
                 let (a, b) = (small[y0 * sw + x0], small[y0 * sw + x1]);
                 let (c, d) = (small[y1 * sw + x0], small[y1 * sw + x1]);
@@ -920,7 +923,7 @@ mod wide_blur_tests {
                     want[x]
                 );
             }
-            assert!(px.chunks_exact(4).all(|p| p[3] == 255));
+            assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         }
     }
 }
